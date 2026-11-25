@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Small systemd-networkd configuration tool for KIKI OS."""
+"""Inspect KIKI OS networking and configure networkd profiles."""
 
 from __future__ import annotations
 
@@ -142,6 +142,58 @@ def systemd_env() -> dict[str, str]:
     env.setdefault("SYSTEMD_URLIFY", "0")
     env.setdefault("SYSTEMD_LESS", "FRSXMK")
     return env
+
+
+def active_backend() -> str:
+    active = []
+    for unit in ("NetworkManager", "systemd-networkd"):
+        state = subprocess.run(
+            ["systemctl", "show", "--property=ActiveState", "--value", f"{unit}.service"],
+            capture_output=True, text=True, timeout=5, env=systemd_env(),
+        )
+        if state.returncode or state.stdout.strip() not in {"active", "reloading", "inactive", "failed"}:
+            return "unknown"
+        if state.stdout.strip() in {"active", "reloading"}:
+            active.append(unit)
+    if len(active) == 2:
+        return "both"
+    return active[0] if active else "none"
+
+
+def networkmanager_guidance() -> None:
+    print("Active backend: NetworkManager")
+    print("GNOME Settings: Network (wired) or Wi-Fi (wireless).")
+    print("Terminal: nmcli connection show; nmcli device status")
+
+
+def command_wifi(args: argparse.Namespace) -> int:
+    if args.root != Path("/"):
+        return die("Wi-Fi status requires the running system (--root /)")
+    if active_backend() != "NetworkManager":
+        return die("Wi-Fi setup is available through NetworkManager in the GNOME profile")
+    networkmanager_guidance()
+    print("List nearby networks: nmcli device wifi list")
+    print("Use GNOME Settings > Wi-Fi to connect, or run nmcli --ask device wifi connect with the SSID.")
+    return subprocess.run(["nmcli", "device", "status"], env=systemd_env(), timeout=10).returncode
+
+
+def dispatch(args: argparse.Namespace) -> int:
+    if args.root != Path("/") or args.command in {"list", "wifi"}:
+        return args.func(args)
+    backend = active_backend()
+    if backend == "systemd-networkd":
+        return args.func(args)
+    if backend == "NetworkManager":
+        networkmanager_guidance()
+        if args.command in {"status", "show"}:
+            query = ["device", "status"] if args.command == "status" else ["connection", "show"]
+            return subprocess.run(["nmcli", *query], env=systemd_env(), timeout=10).returncode
+        if args.command == "tui":
+            return 0
+        return die("use the active NetworkManager backend; no networkd profile was changed")
+    if backend == "both":
+        return die("NetworkManager and systemd-networkd are both active; verify link ownership first")
+    return die("no active network backend could be confirmed; check the two service states")
 
 
 def apply_live_config() -> int:
@@ -389,6 +441,8 @@ def command_tui(args: argparse.Namespace) -> int:
         if input("  Type APPLY to confirm possible connection loss: ").strip() != "APPLY":
             print("  Cancelled.")
             return 0
+    if args.root == Path("/") and active_backend() != "systemd-networkd":
+        return die("systemd-networkd is no longer the only active backend")
     path, backup = save_tui_profile(args.root, name, text)
     print(f"\n  Saved: {path}")
     if backup:
@@ -410,7 +464,7 @@ def add_common_write_options(parser: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Configure KIKI OS systemd-networkd profiles")
+    parser = argparse.ArgumentParser(description="Inspect KIKI OS networking and configure systemd-networkd profiles")
     parser.add_argument("--root", type=Path, default=Path("/"), help="target root filesystem")
     subcommands = parser.add_subparsers(dest="command", required=True)
 
@@ -419,6 +473,8 @@ def build_parser() -> argparse.ArgumentParser:
     tui.set_defaults(func=command_tui)
     listing = subcommands.add_parser("list", help="list hardware interfaces and IPv4 addresses")
     listing.set_defaults(func=command_list)
+    wifi = subcommands.add_parser("wifi", help="show Wi-Fi setup and NetworkManager device status")
+    wifi.set_defaults(func=command_wifi)
 
     dhcp = subcommands.add_parser("dhcp", help="write a DHCPv4 networkd profile")
     add_common_write_options(dhcp)
@@ -456,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     args.root = args.root.resolve()
     try:
-        return args.func(args)
+        return dispatch(args)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         return die(str(exc))
     except (EOFError, KeyboardInterrupt):

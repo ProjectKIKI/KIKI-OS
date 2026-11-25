@@ -1,0 +1,32 @@
+[[recipe]]
+name = "linux"
+version = "6.12.118"
+release = 5
+summary = "KIKI v1.3 GNOME kernel with Intel AX200 Wi-Fi support"
+license = "GPL-2.0-only"
+tier = "kernel"
+architectures = ["x86_64"]
+[recipe.source]
+type = "url"
+url = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.118.tar.xz"
+sha256 = "08308460320e852ac0745b2be3c7ae1cd81bdad713506ed7d817ba1ec9e1a5a5"
+[recipe.dependencies]
+build = []
+runtime = []
+[recipe.build]
+system = "kernel"
+skip_sysroot = true
+inputs = ["distro/kernel/v13-gnome-wifi.config"]
+prepare = [
+  'mkdir -p "${KI2_BUILD_DIR}/kernel"',
+  'cp "${KI2_REPO_ROOT}/distro/kernel/v13-gnome-wifi.config" "${KI2_BUILD_DIR}/kernel/.config"',
+  'make -C "${KI2_SOURCE_DIR}" O="${KI2_BUILD_DIR}/kernel" olddefconfig',
+  'for feature in IWLWIFI IWLMVM MAC80211_HWSIM; do grep -qx "CONFIG_$feature=m" "${KI2_BUILD_DIR}/kernel/.config" || exit 1; done',
+]
+compile = ['make -C "${KI2_SOURCE_DIR}" O="${KI2_BUILD_DIR}/kernel" -j${KI2_JOBS} bzImage modules']
+install = [
+  'install -Dm644 "${KI2_BUILD_DIR}/kernel/arch/x86/boot/bzImage" "${KI2_DESTDIR}/boot/vmlinuz-kiki"',
+  'release=$(cat "${KI2_BUILD_DIR}/kernel/include/config/kernel.release") && install -m644 "${KI2_BUILD_DIR}/kernel/.config" "${KI2_DESTDIR}/boot/config-$release" && install -m644 "${KI2_BUILD_DIR}/kernel/System.map" "${KI2_DESTDIR}/boot/System.map-$release"',
+  'make -C "${KI2_SOURCE_DIR}" O="${KI2_BUILD_DIR}/kernel" INSTALL_MOD_PATH="${KI2_DESTDIR}" modules_install',
+  'find "${KI2_DESTDIR}/lib/modules" -type l \( -name build -o -name source \) -delete',
+]

@@ -1,0 +1,7 @@
+{
+  "session": "GNOME 50 Wayland",
+  "display_manager": "GDM",
+  "network_backend": "NetworkManager",
+  "wifi_backend": "wpa_supplicant",
+  "firmware": ["Intel AX200"]
+}

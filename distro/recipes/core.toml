@@ -1015,8 +1015,8 @@ install = [
 [[recipe]]
 name = "kiki-netconfig"
 version = "0.1.0"
-release = 2
-summary = "KIKI systemd-networkd configuration helper"
+release = 3
+summary = "KIKI network backend detection and networkd configuration helper"
 license = "GPL-3.0-or-later"
 tier = "kiki"
 architectures = ["all"]

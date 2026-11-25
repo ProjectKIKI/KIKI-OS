@@ -1926,7 +1926,7 @@
     {
       "name": "kiki-gnome-desktop",
       "version": "0.1.0",
-      "release": "5",
+      "release": "6",
       "summary": "KIKI native desktop kiki-gnome-desktop",
       "license": "GPL-3.0-or-later",
       "tier": "desktop",
@@ -1935,7 +1935,7 @@
       ],
       "source": {
         "type": "local",
-        "path": "tools/gnome_native/build-media.py"
+        "path": "distro/sources/kiki-gnome-desktop"
       },
       "dependencies": {
         "build": [],
@@ -1956,12 +1956,15 @@
           "kiki-desktop-defaults",
           "gnome-control-center",
           "nautilus",
-          "gnome-console"
+          "gnome-console",
+          "NetworkManager",
+          "wpa-supplicant",
+          "wireless-regdb",
+          "firmware-intel-ax200"
         ]
       },
       "build": {
-        "system": "recorded-native",
-        "manifest": "distro/manifests/kiki-build-1.0.0/sources.json",
+        "system": "copy",
         "skip_sysroot": true
       }
     },

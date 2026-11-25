@@ -149,5 +149,54 @@ class KikiNetconfigTests(unittest.TestCase):
             self.assertIn("kiki-netconfig:", result.stderr)
 
 
+class BackendTests(unittest.TestCase):
+    def live(self, *argv):
+        return MODULE['dispatch'](MODULE['build_parser']().parse_args(argv))
+
+    def test_detects_only_the_running_manager(self):
+        detect = MODULE['active_backend']
+        for states, expected in [(('active', 'inactive'), 'NetworkManager'),
+                                 (('inactive', 'active'), 'systemd-networkd'),
+                                 (('active', 'active'), 'both'),
+                                 (('failed', 'inactive'), 'none'),
+                                 (('activating', 'inactive'), 'unknown')]:
+            with self.subTest(states=states), patch('subprocess.run', side_effect=[
+                subprocess.CompletedProcess([], 0, state + '\n') for state in states
+            ]):
+                self.assertEqual(detect(), expected)
+
+    def test_networkmanager_guides_without_writing_or_restart(self):
+        with patch.dict(MODULE['dispatch'].__globals__, active_backend=lambda: 'NetworkManager'), \
+                patch('subprocess.run') as run, redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.live('tui'), 0)
+            for args in (['dhcp'], ['static', '--address', '192.0.2.12/24'], ['off'], ['apply']):
+                self.assertNotEqual(self.live(*args), 0)
+            run.assert_not_called()
+            self.assertIn('GNOME Settings', output.getvalue())
+
+    def test_ambiguous_backend_refuses_live_apply(self):
+        for backend in ('both', 'none', 'unknown'):
+            with self.subTest(backend=backend), patch.dict(MODULE['dispatch'].__globals__, active_backend=lambda: backend), \
+                    patch('subprocess.run') as run:
+                self.assertNotEqual(self.live('apply'), 0)
+                run.assert_not_called()
+
+    def test_networkmanager_status_and_wifi_only_read_nmcli(self):
+        with patch.dict(MODULE['dispatch'].__globals__, active_backend=lambda: 'NetworkManager'), \
+                patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run, redirect_stdout(io.StringIO()):
+            for command in ['status', 'wifi']:
+                self.assertEqual(self.live(command), 0)
+            self.assertEqual([call.args[0] for call in run.call_args_list], [['nmcli', 'device', 'status']] * 2)
+
+    def test_networkd_keeps_existing_apply(self):
+        with patch.dict(MODULE['dispatch'].__globals__, active_backend=lambda: 'systemd-networkd'), \
+                patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run:
+            self.assertEqual(self.live('apply'), 0)
+            self.assertEqual([call.args[0] for call in run.call_args_list], [
+                ['systemctl', 'restart', 'systemd-networkd.service'],
+                ['systemctl', 'restart', 'systemd-resolved.service'],
+            ])
+
+
 if __name__ == "__main__":
     unittest.main()

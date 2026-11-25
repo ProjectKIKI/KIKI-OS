@@ -1,0 +1,109 @@
+[[recipe]]
+name = "libnl"
+version = "3.12.0"
+release = 1
+summary = "Netlink protocol libraries"
+license = "LGPL-2.1-only"
+tier = "desktop"
+architectures = ["x86_64"]
+[recipe.source]
+type = "url"
+url = "https://github.com/thom311/libnl/releases/download/libnl3_12_0/libnl-3.12.0.tar.gz"
+sha256 = "fc51ca7196f1a3f5fdf6ffd3864b50f4f9c02333be28be4eeca057e103c0dd18"
+[recipe.dependencies]
+build = ["linux-headers"]
+runtime = ["glibc"]
+[recipe.build]
+system = "gnu"
+inputs = ["distro/builders/wifi-sysroot.sh"]
+configure = ['. "${KI2_REPO_ROOT}/distro/builders/wifi-sysroot.sh" && cd "${KI2_BUILD_DIR}" && "${KI2_SOURCE_DIR}/configure" --prefix=/usr --libdir=/usr/lib --disable-cli --disable-static']
+compile = ['. "${KI2_REPO_ROOT}/distro/builders/wifi-sysroot.sh" && make -C "${KI2_BUILD_DIR}" -j${KI2_JOBS}']
+install = [
+  '. "${KI2_REPO_ROOT}/distro/builders/wifi-sysroot.sh" && make -C "${KI2_BUILD_DIR}" DESTDIR="${KI2_DESTDIR}" install',
+  'find "${KI2_DESTDIR}/usr/lib" -maxdepth 1 -name "*.la" -type f -delete',
+  'install -Dm644 "${KI2_SOURCE_DIR}/COPYING" "${KI2_DESTDIR}/usr/share/licenses/libnl/COPYING"',
+]
+
+[[recipe]]
+name = "wpa-supplicant"
+version = "2.12"
+release = 1
+summary = "NetworkManager Wi-Fi supplicant with D-Bus, WPA2, and SAE"
+license = "BSD-3-Clause"
+tier = "desktop"
+architectures = ["x86_64"]
+[recipe.source]
+type = "url"
+url = "https://w1.fi/releases/wpa_supplicant-2.12.tar.gz"
+sha256 = "08e23937e16d0155e55cab2b51f51fbe10d80a1aa91c4e15442645059b737ef6"
+[recipe.dependencies]
+build = ["linux-headers"]
+runtime = ["glibc", "libnl", "dbus", "openssl"]
+[recipe.build]
+system = "make"
+inputs = ["distro/builders/wifi-sysroot.sh", "distro/builders/wpa-supplicant.config"]
+prepare = ['cp "${KI2_REPO_ROOT}/distro/builders/wpa-supplicant.config" "${KI2_SOURCE_DIR}/wpa_supplicant/.config"']
+compile = ['. "${KI2_REPO_ROOT}/distro/builders/wifi-sysroot.sh" && export CFLAGS="$CFLAGS -I${KI2_SYSROOT}/usr/include/libnl3" && make -C "${KI2_SOURCE_DIR}/wpa_supplicant" -j${KI2_JOBS} wpa_supplicant wpa_cli']
+install = [
+  'install -Dm755 "${KI2_SOURCE_DIR}/wpa_supplicant/wpa_supplicant" "${KI2_DESTDIR}/usr/sbin/wpa_supplicant"',
+  'install -Dm755 "${KI2_SOURCE_DIR}/wpa_supplicant/wpa_cli" "${KI2_DESTDIR}/usr/bin/wpa_cli"',
+  'install -Dm644 "${KI2_SOURCE_DIR}/wpa_supplicant/dbus/dbus-wpa_supplicant.conf" "${KI2_DESTDIR}/usr/share/dbus-1/system.d/wpa_supplicant.conf"',
+  'install -Dm644 "${KI2_SOURCE_DIR}/wpa_supplicant/dbus/fi.w1.wpa_supplicant1.service.in" "${KI2_DESTDIR}/usr/share/dbus-1/system-services/fi.w1.wpa_supplicant1.service"',
+  'install -Dm644 "${KI2_SOURCE_DIR}/wpa_supplicant/systemd/wpa_supplicant.service.in" "${KI2_DESTDIR}/usr/lib/systemd/system/wpa_supplicant.service"',
+  'sed -i "s|@BINDIR@|/usr/sbin|g" "${KI2_DESTDIR}/usr/share/dbus-1/system-services/fi.w1.wpa_supplicant1.service" "${KI2_DESTDIR}/usr/lib/systemd/system/wpa_supplicant.service"',
+  'install -Dm644 "${KI2_SOURCE_DIR}/COPYING" "${KI2_DESTDIR}/usr/share/licenses/wpa-supplicant/COPYING"',
+]
+
+[[recipe]]
+name = "wireless-regdb"
+version = "2026.09.03"
+release = 1
+summary = "Signed wireless regulatory database"
+license = "ISC"
+tier = "desktop"
+architectures = ["x86_64"]
+[recipe.source]
+type = "url"
+url = "https://cdn.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-2026.09.03.tar.xz"
+sha256 = "b22e0901227b820cd1c280abe681a15b773a5103a5e10dc442e94ebb34cbf58d"
+[recipe.dependencies]
+build = []
+runtime = []
+[recipe.build]
+system = "custom"
+skip_sysroot = true
+install = [
+  'cd "${KI2_SOURCE_DIR}" && openssl cms -verify -binary -inform DER -in regulatory.db.p7s -content regulatory.db -CAfile wens.x509.pem -certfile wens.x509.pem -purpose any -out /dev/null',
+  'install -Dm644 "${KI2_SOURCE_DIR}/regulatory.db" "${KI2_DESTDIR}/lib/firmware/regulatory.db"',
+  'install -Dm644 "${KI2_SOURCE_DIR}/regulatory.db.p7s" "${KI2_DESTDIR}/lib/firmware/regulatory.db.p7s"',
+  'install -Dm644 "${KI2_SOURCE_DIR}/LICENSE" "${KI2_DESTDIR}/usr/share/licenses/wireless-regdb/LICENSE"',
+]
+
+[[recipe]]
+name = "firmware-intel-ax200"
+version = "2026.09.23"
+release = 1
+summary = "Intel AX200 redistributable Wi-Fi firmware"
+license = "LicenseRef-Intel-WiFi-Firmware"
+tier = "desktop"
+architectures = ["x86_64"]
+[recipe.source]
+type = "url"
+url = "https://kernel.googlesource.com/pub/scm/linux/kernel/git/iwlwifi/linux-firmware/+/refs/tags/iwlwifi-fw-2026-09-23/intel/iwlwifi/iwlwifi-cc-a0-77.ucode?format=TEXT"
+file = "iwlwifi-cc-a0-77.ucode.b64"
+sha256 = "0124633b38b826e7dda682b27a14d06d2a3c135674085e52ac9f518b42baf399"
+[[recipe.source.extra]]
+url = "https://kernel.googlesource.com/pub/scm/linux/kernel/git/iwlwifi/linux-firmware/+/refs/tags/iwlwifi-fw-2026-09-23/LICENSES/LICENCE.iwlwifi_firmware?format=TEXT"
+file = "LICENCE.iwlwifi_firmware.b64"
+sha256 = "2eca86329a9c2b973fb5c9366dd6b0593a676687220b547814631c93f0f0571a"
+[recipe.dependencies]
+build = []
+runtime = []
+[recipe.build]
+system = "custom"
+skip_sysroot = true
+install = [
+  'install -d "${KI2_DESTDIR}/lib/firmware" "${KI2_DESTDIR}/usr/share/licenses/firmware-intel-ax200"',
+  'base64 -d "${KI2_SOURCE_DIR}/iwlwifi-cc-a0-77.ucode.b64" > "${KI2_DESTDIR}/lib/firmware/iwlwifi-cc-a0-77.ucode"',
+  'base64 -d "${KI2_SOURCE_DIR}/LICENCE.iwlwifi_firmware.b64" > "${KI2_DESTDIR}/usr/share/licenses/firmware-intel-ax200/LICENCE"',
+]
