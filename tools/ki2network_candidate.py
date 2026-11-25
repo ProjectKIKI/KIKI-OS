@@ -82,6 +82,10 @@ def main():
     ki2media.verify_media(extracted, args.baseline_key)
     source, receipt, commit = lock_source(repo, work)
     print('Building source commit', commit, flush=True)
+    profile = 'desktop-gnome' if grade == 'gnome' else 'minimal-systemd'
+    catalog = ki2installcatalog.load(source / ki2installcatalog.CATALOG.relative_to(repo))
+    selected = next(item['groups'] for item in catalog['profiles'] if item['id'] == profile)
+    expanded = ki2installcatalog.expand(catalog, selected)
 
     baseline = extracted / 'kiki'
     index = ki2media.read_json_bytes((baseline / 'repo/index.x86_64.json').read_bytes())
@@ -136,12 +140,9 @@ def main():
             iso_dir=empty_isos, packages=index['packages'])
         ki2repo.write_json(repository / 'metadata.x86_64.json', ki2repo.sign_metadata_ed25519(metadata, key))
 
-    profile = 'desktop-gnome' if grade == 'gnome' else 'minimal-systemd'
-    catalog = ki2installcatalog.load(source / ki2installcatalog.CATALOG.relative_to(repo))
-    selection = ki2installcatalog.expand(catalog, [profile])['packages']
-    ordered = ki2media.runtime_closure(index, selection)
+    ordered = ki2media.runtime_closure(index, expanded['packages'])
     ki2build.assemble_rootfs(ctx, recipes, ordered, {'boot': {
-        'default_target': 'graphical.target' if grade == 'gnome' else 'multi-user.target'}})
+        'default_target': expanded['default_target']}})
     iso = work / f'kiki-os-1.3.0-{grade}-network-stage3-candidate.iso'
     run(sys.executable, source / 'tools/ki2bootiso.py', '--repo-root', source, '--profile', profile,
         '--mode', 'installer', '--no-install-image', '--rootfs-dir', ctx.rootfs_dir, '--repo-dir', repository,
