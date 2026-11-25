@@ -73,8 +73,7 @@ def main():
     tempfile.tempdir = str(tmp)
     extracted = work / 'baseline'
     extracted.mkdir()
-    for path in ('/kiki/packages', '/kiki/repo'):
-        run('xorriso', '-osirrox', 'on', '-indev', args.baseline_iso, '-extract', path, extracted / path[1:])
+    run('xorriso', '-osirrox', 'on', '-indev', args.baseline_iso, '-extract', '/kiki', extracted / 'kiki')
     ki2media.verify_media(extracted, args.baseline_key)
     source, receipt, commit = lock_source(repo, work)
     print('Building source commit', commit, flush=True)
