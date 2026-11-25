@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 from datetime import datetime, timezone
 
@@ -40,6 +41,10 @@ def lock_source(repo, work):
     run('tar', '-xf', archive, '-C', root)
     files = {file.relative_to(root).as_posix(): ki2provenance.sha(file)
              for file in sorted(root.rglob('*')) if file.is_file()}
+    # The input receipt format accepts only regular file records.
+    with tarfile.open(archive, 'w') as stream:
+        for name in files:
+            stream.add(root / name, arcname=name, recursive=False)
     receipt = work / 'build-inputs.json'
     ki2repo.write_json(receipt, {
         'schema': 'kiki-build-inputs-v1', 'source_state': 'clean', 'source_commit': commit,
@@ -146,6 +151,8 @@ def main():
     readback.mkdir()
     run('xorriso', '-osirrox', 'on', '-indev', iso, '-extract', '/kiki', readback / 'kiki')
     packages = ki2media.verify_media(readback, public_key)
+    if (readback / 'kiki/build-inputs.json').read_bytes() != receipt.read_bytes():
+        raise ValueError('candidate ISO source receipt differs from the build input')
     digest = ki2provenance.sha(iso)
     ki2repo.write_json(work / 'verification.json', {'source_commit': commit, 'iso_sha256': digest,
         'baseline_iso_sha256': BASELINE_SHA[grade], 'package_count': packages, 'rebuilt': targets, 'channel': channel})
