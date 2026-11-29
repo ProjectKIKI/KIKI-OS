@@ -5989,7 +5989,7 @@ def restore_installer_partition_runtime(root: Path, package: Path) -> None:
     for stem in stems:
         for path in lib64.glob(stem + ".so*"):
             path.unlink()
-    extract_package_members(package, root, {"sbin/sfdisk", "sbin/fdisk", "sbin/cfdisk"},
+    extract_package_members(package, root, {"sbin/sfdisk", "sbin/fdisk", "sbin/cfdisk", "sbin/blkid"},
                             prefixes=("lib/", "lib64/"))
     link_installer_runtime_lib64(root)
 
@@ -6006,6 +6006,7 @@ def add_installer_runtime(root: Path, packages_dir: Path) -> dict[str, Any]:
             "/sbin/fdisk",
             "/sbin/sfdisk",
             "/sbin/cfdisk",
+            "/sbin/blkid",
             "/sbin/mkswap",
             "/sbin/swapon",
             "/usr/sbin/mke2fs",

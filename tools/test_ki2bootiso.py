@@ -1296,6 +1296,7 @@ int main(void) {
                 package = Path(tmp) / "util-linux.ki2"
                 self.write_fake_package(package, {
                     "sbin/sfdisk": b"partition-tool",
+                    "sbin/blkid": b"disk-signature-probe",
                     directory + "/libfdisk.so.1": b"matching-util-linux-abi",
                     directory + "/libfdisk.so.1.1.9": b"versioned-abi",
                 })
@@ -1303,6 +1304,7 @@ int main(void) {
                 self.assertEqual((root / "lib64/libfdisk.so.1").read_bytes(), b"matching-util-linux-abi")
                 self.assertEqual((root / "lib64/libfdisk.so.1.1.9").read_bytes(), b"versioned-abi")
                 self.assertEqual((root / "sbin/sfdisk").read_bytes(), b"partition-tool")
+                self.assertEqual((root / "sbin/blkid").read_bytes(), b"disk-signature-probe")
 
     def test_add_installer_runtime_includes_cfdisk_libraries(self):
         if os.name == "nt":
