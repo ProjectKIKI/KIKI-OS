@@ -99,6 +99,11 @@ typedef unsigned long long u64;
 #define GUI_INSTALL_PROGRESS_PATH "/run/kiki/install-progress.state"
 #define GUI_INSTALL_PROGRESS_TMP_PATH "/run/kiki/install-progress.state.tmp"
 #define GUI_REBOOT_REQUEST_PATH "/run/kiki/gui-reboot.request"
+#define NETINSTALL_CONFIG "/etc/kiki/netinstall.json"
+#define NETINSTALL_MEDIA "/run/kiki/netinstall-media"
+#define NETINSTALL_KEY "/etc/ki2/trust/netinstall-repo.ed25519.pub"
+#define NETINSTALL_URL "https://repo.kikios.kr/ki2/v1.3/stable/"
+static int cli_netinstall = 0;
 
 #define BLKRRPART 0x125f
 #define KIKI_TCGETS 0x5401
@@ -2373,10 +2378,22 @@ static void localization_menu(void) {
 }
 
 static void source_trust_menu(void) {
+    char choice[16];
     tui_header("Package source / trust");
     show_package_media();
-    say("\nStage-1 installs only from the attached, verified local media.\n");
-    say("Remote repository plans can be authored by the CLI or GTK frontend and must include a verification key.\n");
+    if (file_exists(NETINSTALL_CONFIG)) {
+        say("\n1) Offline ISO\n2) Official online KI2 repository\nSelect [keep current]: ");
+        if (read_line(choice, sizeof(choice)) == 0) {
+            if (kstrcmp(choice, "1") == 0 && cli_netinstall) {
+                cli_netinstall = 0;
+                selected_clear();
+            }
+            else if (kstrcmp(choice, "2") == 0) cli_netinstall = 1;
+        }
+        say(cli_netinstall ? "Source: official online repository.\n" : "Source: offline ISO.\n");
+    } else {
+        say("\nThis medium installs from the attached, verified local repository.\n");
+    }
     tui_wait();
 }
 
@@ -2591,7 +2608,7 @@ static int run_busybox_tar_extract(const char *package_path, const char *target_
     return run_program("/bin/busybox", argv);
 }
 
-static int verify_install_media(const char *media_root) {
+static int prepare_install_packages(const char *media_root, const char *online_profile, const char *interface) {
     char names[MAX_SELECTED_PACKAGES * PACKAGE_NAME_LEN + 1];
     size_t out = 0;
     for (int i = 0; i < selected_package_count; i++) {
@@ -2602,7 +2619,7 @@ static int verify_install_media(const char *media_root) {
     if (!write_text_file_mode("/run/kiki/selected-packages", names, 0600)) return 0;
     remove_file("/run/kiki/resolved-packages");
     remove_file("/run/kiki/verified-origin");
-    char *argv[] = {
+    char *local_argv[] = {
         "/usr/bin/python3", "-B", "/usr/lib/kiki-installer/ki2media.py",
         "--media-root", (char *)media_root,
         "--public-key", "/etc/ki2/trust/installer-repo.ed25519.pub",
@@ -2611,7 +2628,14 @@ static int verify_install_media(const char *media_root) {
         "--origin-descriptor", "/etc/kiki/installer-origin.json",
         "--provenance-file", "/run/kiki/verified-origin", NULL,
     };
-    say("Verifying repository signature, index and all package payloads before disk changes...\n");
+    char *online_argv[] = {
+        "/usr/bin/python3", "-B", "/usr/lib/kiki-installer/ki2netinstall.py",
+        "--boot-media", (char *)media_root, "--profile", (char *)online_profile,
+        "--interface", (char *)interface, NULL,
+    };
+    char **argv = online_profile ? online_argv : local_argv;
+    say(online_profile ? "Connecting to the official KI2 repository and verifying packages before disk changes...\n" :
+                         "Verifying repository signature, index and all package payloads before disk changes...\n");
     if (run_program("/usr/bin/python3", argv) != 0) {
         say("Media verification failed. Disk changes were not started.\n");
         return 0;
@@ -2629,6 +2653,10 @@ static int verify_install_media(const char *media_root) {
     }
     if (!selected_package_count) return 0;
     return 1;
+}
+
+static int verify_install_media(const char *media_root) {
+    return prepare_install_packages(media_root, NULL, NULL);
 }
 
 static int format_esp_partition(const char *esp_part) {
@@ -2674,7 +2702,7 @@ static int format_swap_partition(const char *swap_part) {
     return run_program("/bin/busybox", argv) == 0;
 }
 
-static int install_selected_packages_to_target(const char *media_root, const char *index_path, const char *target_root) {
+static int install_selected_packages_to_target(const char *media_root, const char *index_path, const char *target_root, int online) {
     char package_path[512];
     char line[192];
     int installed = 0;
@@ -2734,8 +2762,9 @@ static int install_selected_packages_to_target(const char *media_root, const cha
        can upgrade/remove packages and retain file ownership after installation. */
     char *record_argv[] = {"/usr/bin/python3", "/usr/lib/kiki-installer/ki2media.py",
         "--media-root", (char *)media_root,
-        "--public-key", "/etc/ki2/trust/installer-repo.ed25519.pub",
-        "--selection-file", list_path, "--record-installed-root", (char *)target_root, NULL};
+        "--public-key", online ? NETINSTALL_KEY : "/etc/ki2/trust/installer-repo.ed25519.pub",
+        "--selection-file", list_path, "--record-installed-root", (char *)target_root,
+        online ? "--staged" : NULL, NULL};
     if (run_program("/usr/bin/python3", record_argv) != 0) {
         say("Failed to record installed package versions and ownership.\n");
         return 0;
@@ -3392,6 +3421,7 @@ struct network_setup {
 #define TARGET_INSTALL_PLAN_PATH "/mnt/target/var/lib/ki2/install-plan.yaml"
 
 struct gui_install_request {
+    char source[24];
     char plan_path[256];
     char target_disk[128];
     char swap_mode[16];
@@ -3418,6 +3448,7 @@ struct gui_install_request {
 static const char *request_frontend = "gtk";
 
 struct install_plan {
+    int online;
     char frontend[16];
     char channel[96];
     char source_commit[41];
@@ -4046,6 +4077,7 @@ static size_t append_yaml_kv_u64(char *yaml, size_t yaml_size, size_t out, const
 }
 
 static void build_install_plan(struct install_plan *plan, int quick_mode, int unattended_mode, int auto_layout, int has_swap, const char *media_root, const char *index_path, const char *target, const char *esp_part, const char *swap_part, const char *root_part, const char *hostname, u64 disk_mib, u64 mem_mib, u64 esp_mib, u64 swap_mib, u64 root_mib, const struct account_setup *account, const struct network_setup *network) {
+    plan->online = 0;
     copy_string(plan->frontend, sizeof(plan->frontend), unattended_mode ? "unattended" : "cli");
     copy_string(plan->channel, sizeof(plan->channel), "unknown");
     plan->source_state[0] = 0;
@@ -4101,12 +4133,13 @@ static int write_install_plan_yaml(const char *path, const struct install_plan *
     out = append_yaml_kv_string(yaml, sizeof(yaml), out, "    ", "input_manifest_sha256", plan->input_manifest_sha256);
     out = append_yaml_kv_string(yaml, sizeof(yaml), out, "  ", "mode", plan->unattended_mode ? "unattended" : plan->quick_mode ? "quick-vm" : "guided");
     out = append_string(yaml, sizeof(yaml), out, "  source:\n");
-    out = append_yaml_kv_string(yaml, sizeof(yaml), out, "    ", "type", "local-installer-media");
+    out = append_yaml_kv_string(yaml, sizeof(yaml), out, "    ", "type", plan->online ? "official-online-repository" : "local-installer-media");
+    if (plan->online) out = append_yaml_kv_string(yaml, sizeof(yaml), out, "    ", "repo_url", NETINSTALL_URL);
     out = append_yaml_kv_string(yaml, sizeof(yaml), out, "    ", "media_root", plan->media_root);
     out = append_yaml_kv_string(yaml, sizeof(yaml), out, "    ", "repo_index", plan->index_path);
     out = append_yaml_kv_string(yaml, sizeof(yaml), out, "    ", "channel", plan->channel);
     out = append_yaml_kv_string(yaml, sizeof(yaml), out, "    ", "index_sha256", plan->repository_index_sha256);
-    out = append_yaml_kv_bool(yaml, sizeof(yaml), out, "    ", "disconnected_install", 1);
+    out = append_yaml_kv_bool(yaml, sizeof(yaml), out, "    ", "disconnected_install", !plan->online);
     out = append_string(yaml, sizeof(yaml), out, "  target:\n");
     out = append_yaml_kv_string(yaml, sizeof(yaml), out, "    ", "disk", plan->target_disk);
     out = append_yaml_kv_string(yaml, sizeof(yaml), out, "    ", "partitioning", plan->auto_layout ? "auto-whole-disk" : "manual-existing-partitions");
@@ -4344,7 +4377,8 @@ static void show_installer_dashboard(void) {
     say("[!] Disk        auto partition: target disk, ESP + root, swap policy\n");
     say("[OK] Network   DHCP default, static available, systemd-networkd\n");
     say("[OK] Account   user: kiki, sudo enabled, root locked\n");
-    say("[OK] Source    verified local installer media\n");
+    say(cli_netinstall ? "[ ] Source     official online KI2 repository (verification before disk writes)\n" :
+                         "[OK] Source    verified local installer media\n");
     if (selected_package_count > 0) {
         char line[96];
         size_t out = 0;
@@ -4465,6 +4499,8 @@ static int load_gui_install_request(struct gui_install_request *request) {
         goto invalid_request;
     }
     fields_valid &= request_value(buffer, "plan", request->plan_path, sizeof(request->plan_path)) >= 0;
+    fields_valid &= request_value(buffer, "source", request->source, sizeof(request->source)) >= 0;
+    if (request->source[0] && kstrcmp(request->source, "local") && kstrcmp(request->source, "online")) fields_valid = 0;
     fields_valid &= request_value(buffer, "disk", request->target_disk, sizeof(request->target_disk)) >= 0;
     fields_valid &= request_value(buffer, "swap", request->swap_mode, sizeof(request->swap_mode)) >= 0;
     fields_valid &= request_value(buffer, "hostname", request->hostname, sizeof(request->hostname)) >= 0;
@@ -4555,9 +4591,21 @@ static int load_verified_plan_origin(struct install_plan *plan) {
     return 1;
 }
 
-static void run_guided_package_installer_with_request(int quick_mode, int unattended_mode, const struct gui_install_request *gui_request) {
+static void run_guided_package_installer_impl(int quick_mode, int unattended_mode, const struct gui_install_request *request);
+
+static void run_guided_package_installer_with_request(int quick_mode, int unattended_mode, const struct gui_install_request *request) {
+    run_guided_package_installer_impl(quick_mode, unattended_mode, request);
+    if (file_exists(NETINSTALL_MEDIA)) {
+        char *argv[] = {"/bin/busybox", "rm", "-rf", NETINSTALL_MEDIA, NULL};
+        run_program("/bin/busybox", argv);
+    }
+}
+
+static void run_guided_package_installer_impl(int quick_mode, int unattended_mode, const struct gui_install_request *gui_request) {
     char media_root[256];
     char index_path[384];
+    const char *package_root = media_root;
+    int online = gui_request ? kstrcmp(gui_request->source, "online") == 0 : !unattended_mode && cli_netinstall;
     char target[128];
     char esp_part[160];
     char swap_part[160];
@@ -4639,7 +4687,11 @@ static void run_guided_package_installer_with_request(int quick_mode, int unatte
         say("Cannot find package repository index on installer media.\n");
         return;
     }
-    if (gui_request)
+    if (online && (!file_exists(NETINSTALL_CONFIG) || quick_mode)) {
+        say("Online installation requires a Netinstall medium and guided installation.\n");
+        return;
+    }
+    if (gui_request && !online)
         write_gui_install_progress("running", 6, "설치 미디어 확인", "로컬 패키지 저장소를 확인했습니다.");
     if (gui_request) {
         const char *runtime = kstrcmp(gui_request->runtime, "profile-default") == 0 ? "" : gui_request->runtime;
@@ -4668,10 +4720,18 @@ static void run_guided_package_installer_with_request(int quick_mode, int unatte
             say("Invalid graphical installer AI configuration.\n");
             return;
         }
-        if (!select_named_package_profile(index_path, gui_request->profile, runtime)) return;
+        if (online) {
+            if ((kstrcmp(gui_request->profile, "minimal-systemd") && kstrcmp(gui_request->profile, "desktop-gnome")) ||
+                (runtime[0] && kstrcmp(runtime, "none")) || kstrcmp(gui_request->ai_mode, "off")) {
+                say("Online installation supports Minimal and GNOME with AI and container runtime disabled.\n");
+                return;
+            }
+            selected_set_profile(gui_request->profile);
+            selected_set_runtime("none");
+        } else if (!select_named_package_profile(index_path, gui_request->profile, runtime)) return;
         selected_clear();
         for (int i = 0; i < gui_request->package_count; i++) {
-            if (!package_exists_in_index(index_path, gui_request->packages[i])) {
+            if (!online && !package_exists_in_index(index_path, gui_request->packages[i])) {
                 say("Graphical install plan requests a package missing from the ISO repository: ");
                 say(gui_request->packages[i]);
                 say("\n");
@@ -4679,6 +4739,16 @@ static void run_guided_package_installer_with_request(int quick_mode, int unatte
             }
             selected_add(gui_request->packages[i]);
         }
+    } else if (online) {
+        char profile[16];
+        say("Online profile: 1) Minimal  2) GNOME [1]: ");
+        if (read_line(profile, sizeof(profile)) != 0 ||
+            (profile[0] && kstrcmp(profile, "1") && kstrcmp(profile, "2"))) return;
+        selected_clear();
+        selected_set_profile(kstrcmp(profile, "2") == 0 ? "desktop-gnome" : "minimal-systemd");
+        selected_set_runtime("none");
+        copy_string(selected_ai_mode, sizeof(selected_ai_mode), "off");
+        selected_ai_endpoint[0] = selected_ai_model[0] = 0;
     } else if (unattended_mode) {
         cmdline_value("kiki.profile", cmdline_profile, sizeof(cmdline_profile));
         cmdline_value("kiki.runtime", cmdline_runtime, sizeof(cmdline_runtime));
@@ -4731,10 +4801,12 @@ static void run_guided_package_installer_with_request(int quick_mode, int unatte
     }
     if (gui_request)
         write_gui_install_progress("running", 10, "프로파일 확인", "설치할 패키지와 시스템 프로파일을 확인했습니다.");
-    say("Selected package install plan:\n");
-    show_selected_packages();
+    if (!online) {
+        say("Selected package install plan:\n");
+        show_selected_packages();
+    }
 
-    if (!quick_mode && !unattended_mode && !gui_request) {
+    if (!online && !quick_mode && !unattended_mode && !gui_request) {
         say("\nPartitioning mode\n");
         say("-----------------\n");
         say("1) Automatic whole-disk layout: ESP + swap + root\n");
@@ -4887,14 +4959,29 @@ static void run_guided_package_installer_with_request(int quick_mode, int unatte
     }
     if (selected_index("kiki-gnome-desktop") >= 0)
         copy_string(selected_ai_mode, sizeof(selected_ai_mode), "off");
-    if (!ensure_selected_ai_packages(index_path) || !ensure_selected_profile_packages(index_path)) {
+    if (!online && (!ensure_selected_ai_packages(index_path) || !ensure_selected_profile_packages(index_path))) {
         return;
     }
 
-    if (!verify_install_media(media_root)) return;
+    if (online) {
+        if (kstrlen(account.admin_password) < 8) {
+            say("Online installation requires an administrator password of at least 8 bytes. No disk changes started.\n");
+            return;
+        }
+        if (!network.enabled || !network.dhcp4) {
+            say("Netinstall requires a wired DHCP connection. No disk changes started.\n");
+            return;
+        }
+        if (gui_request)
+            write_gui_install_progress("running", 16, "온라인 저장소 검증", "패키지를 내려받고 서명과 SHA-256을 확인합니다.");
+        if (!prepare_install_packages(media_root, selected_package_profile, network.match_name)) return;
+        package_root = NETINSTALL_MEDIA;
+        path3(index_path, sizeof(index_path), package_root, "/kiki/repo/index.x86_64.json", "");
+    } else if (!verify_install_media(media_root)) return;
 
     struct install_plan plan;
-    build_install_plan(&plan, quick_mode, unattended_mode, auto_layout, has_swap, media_root, index_path, target, esp_part, swap_part, root_part, hostname, disk_mib, mem_mib, esp_mib, swap_mib, root_mib, &account, &network);
+    build_install_plan(&plan, quick_mode, unattended_mode, auto_layout, has_swap, package_root, index_path, target, esp_part, swap_part, root_part, hostname, disk_mib, mem_mib, esp_mib, swap_mib, root_mib, &account, &network);
+    plan.online = online;
     if (gui_request && !unattended_mode) copy_string(plan.frontend, sizeof(plan.frontend), request_frontend);
     if (!load_verified_plan_origin(&plan)) {
         say("Verified installer provenance is missing. No disk changes started.\n");
@@ -4939,6 +5026,14 @@ static void run_guided_package_installer_with_request(int quick_mode, int unatte
         }
         if (confirm[0] && kstrcmp(confirm, "y") != 0 && kstrcmp(confirm, "Y") != 0 && kstrcmp(confirm, "yes") != 0 && kstrcmp(confirm, "YES") != 0) {
             say("Install cancelled.\n");
+            return;
+        }
+    } else if (online) {
+        say("\nOnline packages are verified. To erase the selected disk, type: ");
+        say(expected);
+        say("\n> ");
+        if (read_line(confirm, sizeof(confirm)) != 0 || kstrcmp(confirm, expected)) {
+            say("Install cancelled. No disk changes started.\n");
             return;
         }
     } else {
@@ -4998,7 +5093,7 @@ static void run_guided_package_installer_with_request(int quick_mode, int unatte
 
     if (gui_request)
         write_gui_install_progress("running", 45, "패키지 설치", "선택한 패키지 설치를 시작합니다.");
-    if (!install_selected_packages_to_target(media_root, index_path, "/mnt/target")) {
+    if (!install_selected_packages_to_target(package_root, index_path, "/mnt/target", online)) {
         say("Package install failed. Target disk is partially installed.\n");
         ksys(SYS_umount2, (long)"/mnt/esp", 0, 0, 0, 0, 0);
         ksys(SYS_umount2, (long)"/mnt/target", 0, 0, 0, 0, 0);
@@ -5008,7 +5103,7 @@ static void run_guided_package_installer_with_request(int quick_mode, int unatte
         write_gui_install_progress("running", 82, "시스템 구성", "패키지 설치가 완료되었습니다.");
     if (!persist_install_plan_to_target()) goto target_configuration_failed;
     mkdir_p("/mnt/target/etc/ki2/trust", 0755);
-    if (!copy_file("/etc/ki2/trust/installer-repo.ed25519.pub",
+    if (!copy_file(online ? NETINSTALL_KEY : "/etc/ki2/trust/installer-repo.ed25519.pub",
                    "/mnt/target/etc/ki2/trust/stage3-repo.ed25519.pub")) {
         say("Failed to install the verified repository public key.\n");
         goto target_configuration_failed;
@@ -5882,7 +5977,8 @@ def verify_installer_display_name(package: Path) -> None:
         if handle is None:
             raise BootIsoError(f"GUI package has no installer executable: {package}")
         binary = handle.read()
-    redesigned = b"KIKI_INSTALLER_UI_V2" in binary and b"KIKI OS Installer" in binary and b"Scratch Pad" not in binary
+    c_installer = any(marker in binary for marker in (b"KIKI_INSTALLER_UI_V2", b"KIKI_INSTALLER_UI_V13_C"))
+    redesigned = c_installer and b"KIKI OS Installer" in binary and b"Scratch Pad" not in binary
     legacy = b"KIKI OS Scratch Pad" in binary and b"KIKI OS Installer" not in binary and b"Go/GTK4" not in binary
     if not (redesigned or legacy):
         # The signed v1.3.0 installer embeds both labels. Accept that exact
@@ -5994,7 +6090,7 @@ def restore_installer_partition_runtime(root: Path, package: Path) -> None:
     link_installer_runtime_lib64(root)
 
 
-def add_installer_runtime(root: Path, packages_dir: Path) -> dict[str, Any]:
+def add_installer_runtime(root: Path, packages_dir: Path, installer_gtk: Path | None = None) -> dict[str, Any]:
     runtime = {
         "schema": "ki2-installer-runtime-v1",
         "packages": {},
@@ -6019,10 +6115,11 @@ def add_installer_runtime(root: Path, packages_dir: Path) -> dict[str, Any]:
     util_linux = latest_package(packages_dir, "util-linux")
     ncurses = latest_package(packages_dir, "ncurses")
     installer_tui = latest_package(packages_dir, "kiki-installer-tui")
-    try:
-        installer_gtk = latest_package(packages_dir, "kiki-installer-gtk")
-    except BootIsoError:
-        installer_gtk = None
+    if installer_gtk is None:
+        try:
+            installer_gtk = latest_package(packages_dir, "kiki-installer-gtk")
+        except BootIsoError:
+            installer_gtk = None
 
     runtime["packages"] = {
         "glibc": glibc.name,
@@ -6349,6 +6446,27 @@ def add_media_verifier(root: Path, packages_dir: Path, public_key: Path) -> None
     link_installer_runtime_lib64(root)
 
 
+def add_netinstall_runtime(root: Path, packages_dir: Path, public_key: Path, kernel_digest: str) -> None:
+    import ki2installcatalog
+    import ki2netinstall
+    import ki2repo
+    public_der = ki2repo.run_openssl(['pkey', '-pubin', '-in', str(public_key), '-outform', 'DER'])
+    if hashlib.sha256(public_der).hexdigest() != ki2netinstall.OFFICIAL_KEY_SHA256:
+        raise BootIsoError('Netinstall requires the pinned official KI2 Ed25519 public key')
+    extract_package_members(latest_package(packages_dir, 'ca-certificates'), root,
+                            {'etc/ssl/certs/ca-certificates.crt'})
+    if not (root / 'etc/ssl/certs/ca-certificates.crt').is_file():
+        raise BootIsoError('Netinstall CA bundle missing from runtime')
+    scripts = root / 'usr/lib/kiki-installer'
+    for name in ('ki2netinstall.py', 'ki2netinstall-dhcp.sh', 'ki2installcatalog.py'):
+        shutil.copyfile(Path(__file__).with_name(name), scripts / name)
+    (scripts / 'ki2netinstall-dhcp.sh').chmod(0o755)
+    (root / 'etc/kiki').mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ki2installcatalog.catalog_path(), root / 'etc/kiki/netinstall-groups.json')
+    shutil.copyfile(public_key, root / 'etc/ki2/trust/netinstall-repo.ed25519.pub')
+    (root / 'etc/kiki/netinstall.json').write_text(json.dumps({'kernel_sha256': kernel_digest}) + '\n')
+
+
 def build_initramfs(
     output: Path,
     work_dir: Path,
@@ -6360,10 +6478,13 @@ def build_initramfs(
     installed: bool = False,
     install_image: Path | None = None,
     packages_dir: Path | None = None,
+    installer_gtk: Path | None = None,
     media_public_key: Path | None = None,
     installer_catalog: dict | None = None,
     installer_origin: dict | None = None,
     lab_autoinstall: bool = False,
+    netinstall_key: Path | None = None,
+    netinstall_kernel_digest: str = '',
 ) -> None:
     root = work_dir / "initramfs-root"
     if root.exists():
@@ -6378,7 +6499,7 @@ def build_initramfs(
     if installer:
         if packages_dir is None or not packages_dir.exists():
             raise BootIsoError("installer mode needs built glibc, busybox, and e2fsprogs packages for the runtime")
-        installer_runtime = add_installer_runtime(root, packages_dir)
+        installer_runtime = add_installer_runtime(root, packages_dir, installer_gtk)
         if installer_catalog is not None:
             catalog_path = root / 'etc/kiki/installer-media.ini'
             catalog_path.parent.mkdir(parents=True, exist_ok=True)
@@ -6386,6 +6507,8 @@ def build_initramfs(
         if media_public_key is None or not media_public_key.is_file():
             raise BootIsoError("installer requires --media-public-key pointing to a trusted Ed25519 public key")
         add_media_verifier(root, packages_dir, media_public_key)
+        if netinstall_key is not None:
+            add_netinstall_runtime(root, packages_dir, netinstall_key, netinstall_kernel_digest)
         if installer_origin is not None:
             (root / "etc/kiki/installer-origin.json").write_text(json.dumps(installer_origin, sort_keys=True) + "\n", encoding="utf-8")
     if install_image:
@@ -6909,8 +7032,33 @@ def command_build(args: argparse.Namespace) -> None:
     output = (args.output or default_iso_output(repo_root, release_name, suffix, args.arch, build_info)).resolve()
     label = args.label or f"KIKI_{args.profile}_{suffix}_{args.arch}".replace("-", "_").upper()
     installer = args.mode == "installer"
+    installer_gtk = args.installer_gtk_package
+    if installer_gtk is not None or args.installer_gtk_sha256 is not None:
+        if not installer or args.initramfs is not None or installer_gtk is None or args.installer_gtk_sha256 is None:
+            raise BootIsoError("--installer-gtk-package and --installer-gtk-sha256 require a locally built installer initramfs")
+        installer_gtk = installer_gtk.resolve()
+        if not installer_gtk.is_file() or sha256_file(installer_gtk) != args.installer_gtk_sha256:
+            raise BootIsoError("installer-only GTK package SHA-256 mismatch")
+        import ki2build
+        if ki2build.read_package_manifest(installer_gtk).get("name") != "kiki-installer-gtk":
+            raise BootIsoError("installer-only package must be kiki-installer-gtk")
     installer_catalog = None
     installer_origin = None
+    netinstall_key = args.netinstall_public_key
+    netinstall_kernel_digest = ''
+    boot_kernel_filename = ''
+    if netinstall_key is not None:
+        import ki2media
+        if not installer or args.no_payload or args.initramfs is not None or args.kernel is not None:
+            raise BootIsoError('Netinstall requires installer media with locally assembled runtime and signed boot kernel')
+        index = ki2media.read_json_bytes((repo_dir / 'index.x86_64.json').read_bytes())
+        kernels = [entry for entry in index['packages'] if entry['name'] == 'linux']
+        if len(kernels) != 1 or not re.fullmatch(r'linux-[A-Za-z0-9._+-]+\.ki2', kernels[0]['file']):
+            raise BootIsoError('Netinstall requires one signed boot kernel package')
+        boot_kernel_filename = kernels[0]['file']
+        netinstall_kernel_digest = sha256_file(packages_dir / boot_kernel_filename)
+        if netinstall_kernel_digest != kernels[0]['sha256']:
+            raise BootIsoError('Netinstall boot kernel SHA-256 mismatch')
     if installer and not args.no_payload:
         import ki2provenance
         installer_origin = ki2provenance.media_origin(build_info, repo_dir, args.arch)
@@ -6926,7 +7074,7 @@ def command_build(args: argparse.Namespace) -> None:
         import ki2build
         kernel_recipe = ki2build.load_recipes(repo_root / "distro/recipes")["linux"]
         kernel = find_kernel(rootfs_dir, packages_dir, work_dir / "kernel", requested=args.kernel,
-                             pinned_filename=ki2build.package_filename(kernel_recipe, args.arch))
+                             pinned_filename=boot_kernel_filename or ki2build.package_filename(kernel_recipe, args.arch))
         install_image = args.install_image.resolve() if args.install_image else None
         if installer:
             installed_initramfs = work_dir / "installed-initramfs-kiki.img"
@@ -6997,10 +7145,13 @@ def command_build(args: argparse.Namespace) -> None:
                 installed=installed,
                 install_image=embed_install_image,
                 packages_dir=packages_dir if installer else None,
+                installer_gtk=installer_gtk,
                 media_public_key=args.media_public_key,
                 installer_catalog=installer_catalog,
                 installer_origin=installer_origin,
                 lab_autoinstall=args.lab_autoinstall,
+                netinstall_key=netinstall_key,
+                netinstall_kernel_digest=netinstall_kernel_digest,
             )
 
         tree_dir = args.keep_tree or work_dir / "iso-tree"
@@ -7051,6 +7202,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--packages-dir", type=Path, default=None)
     parser.add_argument("--kernel", type=Path, default=None)
     parser.add_argument("--initramfs", type=Path, default=None)
+    parser.add_argument("--installer-gtk-package", type=Path, help="verified KI2 used only in the installer initramfs")
+    parser.add_argument("--installer-gtk-sha256", help="SHA-256 pinned by the source repository for the installer-only package")
+    parser.add_argument("--netinstall-public-key", type=Path, help="enable official online KI2 installation with the pinned public key")
     parser.add_argument("--install-image", type=Path, default=None)
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--label", default=None)

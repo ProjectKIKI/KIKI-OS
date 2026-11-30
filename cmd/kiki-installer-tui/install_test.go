@@ -35,6 +35,27 @@ func TestInstallRequestValidation(t *testing.T) {
 	}
 }
 
+func TestOfficialNetinstallRequest(t *testing.T) {
+	for _, profile := range onlineProfiles {
+		plan := NewDefaultPlan(profile)
+		plan.Target.Disk = "/dev/sda"
+		if err := applySource(&plan, "online", "https://untrusted.example/"); err != nil {
+			t.Fatal(err)
+		}
+		req, err := installRequest(plan, "/run/kiki/install-plan.yaml", "test-password", "INSTALL /dev/sda")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(req, []byte("source=online\n")) || plan.Source.RepoURL != onlineRepository {
+			t.Fatalf("official source was not preserved for %s", profile)
+		}
+		plan.Network.Mode = "off"
+		if _, err := installRequest(plan, "/run/kiki/install-plan.yaml", "test-password", "INSTALL /dev/sda"); err == nil {
+			t.Fatalf("online install accepted a disconnected network for %s", profile)
+		}
+	}
+}
+
 func TestDHCPWithManualDNS(t *testing.T) {
 	plan := NewDefaultPlan("server-core")
 	if err := applyNetwork(&plan, "dhcp", "eth0", "", "", "1.1.1.1,8.8.8.8"); err != nil {

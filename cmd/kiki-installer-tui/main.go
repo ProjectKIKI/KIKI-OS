@@ -53,6 +53,13 @@ type SourcePlan struct {
 	DisconnectedInstall bool
 }
 
+const onlineSourceType = "official-online-repository"
+const onlineRepository = "https://repo.kikios.kr/ki2/v1.3/stable/"
+const onlineVerificationKey = "/etc/ki2/trust/netinstall-repo.ed25519.pub"
+const netinstallConfig = "/etc/kiki/netinstall.json"
+
+var onlineProfiles = []string{"minimal-systemd", "desktop-gnome"}
+
 type TargetPlan struct {
 	Disk           string
 	Partitioning   string
@@ -219,7 +226,7 @@ func main() {
 	address := flag.String("address", "", "static address with prefix")
 	gateway := flag.String("gateway", "", "static gateway")
 	dns := flag.String("dns", "", "space-separated DNS servers")
-	sourceType := flag.String("source", "local", "package source: local, remote, or mirror")
+	sourceType := flag.String("source", "local", "package source: local, online, remote, or mirror")
 	sourceLocation := flag.String("source-location", defaultMediaRoot, "media root, repository URL, or mirror path")
 	verifyKey := flag.String("verify-key", "", "repository verification key")
 	aiMode := flag.String("ai", "profile-default", "AI mode: profile-default, local, remote, or off")
@@ -260,7 +267,9 @@ func main() {
 	if err := applySource(&plan, *sourceType, *sourceLocation); err != nil {
 		fatalFlag(err)
 	}
-	plan.Source.VerifyKey = *verifyKey
+	if plan.Source.Type != onlineSourceType {
+		plan.Source.VerifyKey = *verifyKey
+	}
 	if *runtimeName != "" {
 		if err := applyRuntime(&plan, *runtimeName); err != nil {
 			fatalFlag(err)
@@ -639,6 +648,9 @@ func configureKubeadm(plan *InstallPlan) {
 }
 
 func setLocalSource(plan *InstallPlan, mediaRoot string) {
+	if plan.Source.Type == onlineSourceType {
+		plan.Source.VerifyKey = ""
+	}
 	mediaRoot = strings.TrimRight(strings.TrimSpace(mediaRoot), "/")
 	if mediaRoot == "" {
 		mediaRoot = defaultMediaRoot
@@ -759,10 +771,18 @@ func applySource(plan *InstallPlan, sourceType, location string) error {
 		return nil
 	case "remote":
 		return setRemoteSource(plan, location)
+	case "online":
+		plan.Source.Type = onlineSourceType
+		plan.Source.MediaRoot = ""
+		plan.Source.RepoURL = onlineRepository
+		plan.Source.RepoIndex = repoIndexFromBase(onlineRepository)
+		plan.Source.VerifyKey = onlineVerificationKey
+		plan.Source.DisconnectedInstall = false
+		return applyAI(plan, "off", "")
 	case "mirror":
 		return setMirrorSource(plan, location)
 	default:
-		return fmt.Errorf("source must be local, remote, or mirror")
+		return fmt.Errorf("source must be local, online, remote, or mirror")
 	}
 }
 
@@ -1267,12 +1287,29 @@ func (t *TUI) editFullscreenItem(selected int) (string, bool, error) {
 		t.Plan.Identity.Hostname = strings.TrimSpace(hostname)
 		return "Administrator account updated.", false, nil
 	case 4:
-		sourceType, accepted, err := choose("Package source", []string{"local", "remote", "mirror"}, t.Plan.Source.Type)
+		sources := []string{"local", "remote", "mirror"}
+		if _, err := os.Stat(netinstallConfig); err == nil {
+			sources = append(sources, "online")
+		}
+		currentSource := t.Plan.Source.Type
+		if currentSource == onlineSourceType {
+			currentSource = "online"
+		}
+		sourceType, accepted, err := choose("Package source", sources, currentSource)
 		if err != nil || !accepted {
 			if err != nil {
 				return "", false, err
 			}
 			return cancelled()
+		}
+		if sourceType == "online" {
+			if !contains(onlineProfiles, t.Plan.Packages.Profile) {
+				ApplyProfile(&t.Plan, onlineProfiles[0])
+			}
+			if err := applyRuntime(&t.Plan, "none"); err != nil {
+				return "", false, err
+			}
+			return "Official KI2 repository selected. Verification runs before disk changes.", false, applySource(&t.Plan, "online", "")
 		}
 		current := t.Plan.Source.MediaRoot
 		if sourceType == "remote" {
@@ -1310,7 +1347,11 @@ func (t *TUI) editFullscreenItem(selected int) (string, bool, error) {
 		}
 		return "Package source updated.", false, nil
 	case 5:
-		profile, accepted, err := choose("Installation profile", fullscreenProfiles, t.Plan.Packages.Profile)
+		profiles := fullscreenProfiles
+		if t.Plan.Source.Type == onlineSourceType {
+			profiles = onlineProfiles
+		}
+		profile, accepted, err := choose("Installation profile", profiles, t.Plan.Packages.Profile)
 		if err != nil || !accepted {
 			if err != nil {
 				return "", false, err
@@ -1318,6 +1359,11 @@ func (t *TUI) editFullscreenItem(selected int) (string, bool, error) {
 			return cancelled()
 		}
 		ApplyProfile(&t.Plan, profile)
+		if t.Plan.Source.Type == onlineSourceType {
+			if err := applyAI(&t.Plan, "off", ""); err != nil {
+				return "", false, err
+			}
+		}
 		return "Profile applied: " + profile, false, nil
 	case 6:
 		current := strings.ReplaceAll(t.Plan.Runtime.ContainerRuntime, "cri-o", "crio")
@@ -2030,6 +2076,15 @@ func checkLocalization(plan InstallPlan) Check {
 func checkSource(plan InstallPlan) Check {
 	if plan.Source.RepoIndex == "" {
 		return Check{Name: "Source", State: "BLOCK", Summary: "repository index is required"}
+	}
+	if plan.Source.Type == onlineSourceType {
+		if !contains(onlineProfiles, plan.Packages.Profile) || plan.AI.Mode != "off" || plan.Runtime.ContainerRuntime != "none" {
+			return Check{Name: "Source", State: "BLOCK", Summary: "online installation requires Minimal or GNOME with AI and container runtime off"}
+		}
+		if plan.Network.Mode != "dhcp" {
+			return Check{Name: "Source", State: "BLOCK", Summary: "online installation requires one wired DHCP interface"}
+		}
+		return Check{Name: "Source", State: "PENDING", Summary: "official KI2 repository; signature and package verification before disk changes"}
 	}
 	if (plan.Source.Type == "remote-repository" || (plan.Source.Type == "mirror" && strings.HasPrefix(plan.Source.RepoURL, "http"))) && plan.Source.VerifyKey == "" {
 		return Check{Name: "Source", State: "BLOCK", Summary: "remote repository requires a verification key"}

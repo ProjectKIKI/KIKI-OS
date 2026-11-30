@@ -43,6 +43,11 @@ def check_digest(data_hash, size, expected, label):
 
 def verify_media(media_root, public_key):
     root = Path(media_root).resolve(strict=True)
+    index = verify_index(root, public_key)
+    return verify_payloads(root, index['packages'])
+
+
+def verify_index(root, public_key):
     key = Path(public_key).resolve(strict=True)
     if key == root or root in key.parents:
         raise MediaError("trust key must not come from the media being verified")
@@ -72,6 +77,10 @@ def verify_media(media_root, public_key):
     entries = index.get("packages")
     if not isinstance(entries, list) or not entries:
         raise MediaError("package index is empty or invalid")
+    return index
+
+
+def verify_payloads(root, entries):
     seen = set()
     for entry in entries:
         if not isinstance(entry, dict):
@@ -129,16 +138,17 @@ def runtime_closure(index, selected):
     return result
 
 
-def record_installed_state(media_root, target_root, selected, public_key):
+def record_installed_state(media_root, target_root, selected, public_key, *, staged=False):
     """Write package ownership/version state from verified installation archives."""
     import ki2build
-    verify_media(media_root, public_key)
     target = Path(target_root).resolve(strict=True)
     if target == Path('/'):
         raise MediaError('refusing to reconstruct the running host package database')
-    index = read_json_bytes((Path(media_root) / 'kiki/repo/index.x86_64.json').read_bytes())
+    root = Path(media_root).resolve(strict=True)
+    index = verify_index(root, public_key)
     ordered = runtime_closure(index, selected)
     entries = {p['name']: p for p in index['packages']}
+    verify_payloads(root, [entries[name] for name in ordered] if staged else index['packages'])
     installed = []
     for name in ordered:
         record = entries[name]
@@ -164,13 +174,16 @@ def main():
     parser.add_argument('--selection-file', type=Path)
     parser.add_argument('--resolved-file', type=Path)
     parser.add_argument('--record-installed-root', type=Path)
+    parser.add_argument('--staged', action='store_true', help='record only the verified, staged package closure')
     args = parser.parse_args()
     try:
         if bool(args.origin_descriptor) != bool(args.provenance_file):
             raise MediaError('origin descriptor and provenance output must be supplied together')
         if args.provenance_file:
             args.provenance_file.unlink(missing_ok=True)
-        count = verify_media(args.media_root, args.public_key)
+        if args.staged and (not args.record_installed_root or args.provenance_file):
+            raise MediaError('staged mode requires record-installed-root without provenance output')
+        count = 0 if args.record_installed_root else verify_media(args.media_root, args.public_key)
         if args.provenance_file:
             import ki2provenance
             text = ki2provenance.origin_text(args.media_root, args.origin_descriptor)
@@ -180,7 +193,7 @@ def main():
             if not args.selection_file or args.resolved_file:
                 raise MediaError('record-installed-root requires selection-file only')
             count = record_installed_state(args.media_root, args.record_installed_root,
-                                           args.selection_file.read_text().splitlines(), args.public_key)
+                                           args.selection_file.read_text().splitlines(), args.public_key, staged=args.staged)
             print(f'Recorded {count} installed packages with versions and ownership.')
             return
         if bool(args.selection_file) != bool(args.resolved_file):

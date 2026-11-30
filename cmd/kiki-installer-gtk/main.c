@@ -124,7 +124,10 @@ static const char *swap_modes[] = {"auto", "on", "off", NULL};
 static const char *network_modes[] = {"dhcp", "static", "off", NULL};
 static const char *network_mode_labels_ko[] = {"자동 (DHCP)", "고정 IP", "사용 안 함 (오프라인)", NULL};
 static const char *network_mode_labels_en[] = {"Automatic (DHCP)", "Static IP", "Offline", NULL};
-static const char *source_types[] = {"local", "remote", "mirror", NULL};
+static const char *source_types[] = {"local", "remote", "mirror", "online", NULL};
+static const char *source_labels_ko[] = {"오프라인 ISO", "원격 저장소 (계획용)", "미러 (계획용)", "공식 온라인 KI2 저장소", NULL};
+static const char *source_labels_en[] = {"Offline ISO", "Remote repository (plan only)", "Mirror (plan only)", "Official online KI2 repository", NULL};
+#define NETINSTALL_CONFIG "/etc/kiki/netinstall.json"
 static const char *runtimes[] = {"profile-default", "none", "crio", "containerd", NULL};
 static const char *ai_modes[] = {"local", "remote", "off", NULL};
 
@@ -140,8 +143,17 @@ static const char *selected_profile(InstallerUI *ui) {
     return index < G_N_ELEMENTS(profiles) - 1 ? profiles[index] : "";
 }
 
+static const char *selected_source(InstallerUI *ui) {
+    if (!ui->source_type) return "local";
+    guint index = gtk_drop_down_get_selected(ui->source_type);
+    return index < G_N_ELEMENTS(source_types) - 1 ? source_types[index] : "";
+}
+
 static gboolean media_available(InstallerUI *ui, const char *kind, const char *id) {
-    if (ui->source_type && !g_str_equal(dropdown_text(ui->source_type), "local")) return TRUE;
+    if (ui->source_type && g_str_equal(selected_source(ui), "online")) {
+        return !g_str_equal(kind, "profile") || g_str_equal(id, "minimal-systemd") || g_str_equal(id, "desktop-gnome");
+    }
+    if (ui->source_type && !g_str_equal(selected_source(ui), "local")) return TRUE;
     if (!ui->media_catalog) return TRUE; /* Standalone plan editing has no medium. */
     g_autofree char *section = g_strdup_printf("%s %s", kind, id);
     return g_key_file_get_boolean(ui->media_catalog, section, "available", NULL);
@@ -153,7 +165,11 @@ static void update_profile_status(InstallerUI *ui) {
     gboolean available = media_available(ui, "profile", id);
     g_autofree char *section = g_strdup_printf("profile %s", id);
     g_autofree char *message = NULL;
-    if (!ui->media_catalog) {
+    if (g_str_equal(selected_source(ui), "online")) {
+        message = g_strdup(available
+            ? L("공식 저장소와 패키지는 디스크를 변경하기 전에 검증합니다.", "The official repository and packages are checked before disk changes.")
+            : L("온라인 설치는 Minimal과 GNOME을 지원합니다.", "Online installation supports Minimal and GNOME."));
+    } else if (!ui->media_catalog) {
         message = g_strdup(L("설치 미디어를 연결하면 패키지 포함 여부를 확인합니다.", "Connect installation media to check package availability."));
     } else if (available) {
         guint64 count = g_key_file_get_uint64(ui->media_catalog, section, "packages", NULL);
@@ -202,6 +218,14 @@ static void profile_option_bind(GtkSignalListItemFactory *factory, GtkListItem *
     gtk_list_item_set_selectable(item, available);
     gtk_list_item_set_activatable(item, available);
     gtk_widget_set_sensitive(gtk_list_item_get_child(item), available);
+}
+
+static void refresh_profile_options(InstallerUI *ui) {
+    GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
+    g_signal_connect(factory, "setup", G_CALLBACK(profile_option_setup), ui);
+    g_signal_connect(factory, "bind", G_CALLBACK(profile_option_bind), ui);
+    gtk_drop_down_set_list_factory(ui->profile, factory);
+    g_object_unref(factory);
 }
 
 static const char *selected_network_mode(InstallerUI *ui) {
@@ -351,7 +375,7 @@ static void disk_changed(GObject *object, GParamSpec *spec, gpointer data) {
 
 static void update_review(InstallerUI *ui) {
     const char *network = selected_network_mode(ui);
-    const char *source = dropdown_text(ui->source_type);
+    const char *source = selected_source(ui);
     const char *ai = dropdown_text(ui->ai_mode);
     g_autofree char *text = g_strdup_printf(
         L("설치 모드: %s\n"
@@ -418,14 +442,15 @@ static void desktop_profile_selected(GObject *object, GParamSpec *spec, gpointer
         if (media_mode) mode = media_mode;
         gtk_drop_down_set_selected(ui->ai_mode, g_str_equal(mode, "off") ? 2 : 0);
     }
-    if (desktop) {
+    gboolean online = g_str_equal(selected_source(ui), "online");
+    if (desktop || online) {
         gtk_drop_down_set_selected(ui->ai_mode, 2);
         gtk_drop_down_set_selected(ui->runtime, 1);
     }
     for (gint row = 1; row <= 3; row++) {
         for (gint column = 0; column < 2; column++) {
             GtkWidget *child = gtk_grid_get_child_at(ui->profile_grid, column, row);
-            if (child) gtk_widget_set_visible(child, !desktop);
+            if (child) gtk_widget_set_visible(child, !desktop && !online);
         }
     }
     update_profile_status(ui);
@@ -437,7 +462,14 @@ static void add_arg(GPtrArray *args, const char *name, const char *value) {
 }
 
 static gboolean validate_gui(InstallerUI *ui, GError **error) {
-    if (g_str_equal(dropdown_text(ui->source_type), "local")) {
+    if (g_str_equal(selected_source(ui), "online") &&
+        (!media_available(ui, "profile", selected_profile(ui)) ||
+         !g_str_equal(selected_network_mode(ui), "dhcp"))) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    L("온라인 설치에는 Minimal 또는 GNOME과 유선 DHCP 연결이 필요합니다.", "Online installation requires Minimal or GNOME and a wired DHCP connection."));
+        return FALSE;
+    }
+    if (g_str_equal(selected_source(ui), "local")) {
         if (!media_available(ui, "profile", selected_profile(ui))) {
             g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, L("선택한 설치 환경은 이 미디어에서 설치할 수 없습니다.", "The selected environment is not available on this media."));
             return FALSE;
@@ -478,7 +510,7 @@ static gboolean validate_gui(InstallerUI *ui, GError **error) {
                     L("고정 네트워크에는 CIDR 주소가 필요합니다.", "Static networking requires a CIDR address."));
         return FALSE;
     }
-    if (g_str_equal(dropdown_text(ui->source_type), "remote") &&
+    if (g_str_equal(selected_source(ui), "remote") &&
         gtk_editable_get_text(GTK_EDITABLE(ui->verify_key))[0] == '\0') {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                     L("원격 저장소에는 검증 공개키를 지정해야 합니다.", "A remote repository requires a verification public key."));
@@ -518,7 +550,7 @@ static GPtrArray *plan_arguments(InstallerUI *ui) {
     add_arg(args, "--address", gtk_editable_get_text(GTK_EDITABLE(ui->address)));
     add_arg(args, "--gateway", gtk_editable_get_text(GTK_EDITABLE(ui->gateway)));
     add_arg(args, "--dns", selected_dns(ui));
-    add_arg(args, "--source", dropdown_text(ui->source_type));
+    add_arg(args, "--source", selected_source(ui));
     add_arg(args, "--source-location", gtk_editable_get_text(GTK_EDITABLE(ui->source_location)));
     add_arg(args, "--verify-key", gtk_editable_get_text(GTK_EDITABLE(ui->verify_key)));
     if (!g_str_equal(dropdown_text(ui->runtime), "profile-default"))
@@ -634,6 +666,30 @@ static void configuration_changed(GObject *object, gpointer detail, gpointer dat
     gtk_check_button_set_active(ui->destructive_confirm, FALSE);
 }
 
+static void source_changed(GObject *object, GParamSpec *spec, gpointer data) {
+    InstallerUI *ui = data;
+    gboolean online = g_str_equal(selected_source(ui), "online");
+    gtk_editable_set_editable(GTK_EDITABLE(ui->source_location), !online);
+    gtk_editable_set_editable(GTK_EDITABLE(ui->verify_key), !online);
+    if (online) {
+        gtk_editable_set_text(GTK_EDITABLE(ui->source_location), "https://repo.kikios.kr/ki2/v1.3/stable/");
+        gtk_editable_set_text(GTK_EDITABLE(ui->verify_key), "/etc/ki2/trust/netinstall-repo.ed25519.pub");
+    } else if (g_str_equal(selected_source(ui), "local")) {
+        gtk_editable_set_text(GTK_EDITABLE(ui->source_location), "/run/install-media");
+        gtk_editable_set_text(GTK_EDITABLE(ui->verify_key), "");
+    }
+    if (online && !media_available(ui, "profile", selected_profile(ui))) {
+        for (guint i = 0; profiles[i]; i++) {
+            if (g_str_equal(profiles[i], "minimal-systemd")) {
+                gtk_drop_down_set_selected(ui->profile, i);
+                break;
+            }
+        }
+    }
+    refresh_profile_options(ui);
+    desktop_profile_selected(object, spec, data);
+}
+
 static void entry_configuration_changed(GtkEditable *editable, gpointer data) {
     configuration_changed(G_OBJECT(editable), NULL, data);
 }
@@ -675,7 +731,7 @@ static gboolean write_install_request(InstallerUI *ui, GError **error) {
                     L("선택한 디스크의 데이터 삭제에 동의해 주세요.", "Confirm that data on the selected disk may be erased."));
         return FALSE;
     }
-    if (!g_str_equal(dropdown_text(ui->source_type), "local")) {
+    if (!g_str_equal(selected_source(ui), "local") && !g_str_equal(selected_source(ui), "online")) {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
                     L("현재 ISO 설치 실행은 로컬 설치 미디어만 지원합니다.", "This ISO installer currently supports local installation media only."));
         return FALSE;
@@ -696,6 +752,9 @@ static gboolean write_install_request(InstallerUI *ui, GError **error) {
 #define REQUEST_FIELD(key, value) \
     do { if (!append_request_field(request, key, value, error)) return FALSE; } while (0)
     REQUEST_FIELD("plan", plan_path);
+    if (g_str_equal(selected_source(ui), "online")) {
+        REQUEST_FIELD("source", "online");
+    }
     REQUEST_FIELD("disk", gtk_editable_get_text(GTK_EDITABLE(ui->disk)));
     REQUEST_FIELD("swap", dropdown_text(ui->swap_mode));
     REQUEST_FIELD("hostname", gtk_editable_get_text(GTK_EDITABLE(ui->hostname)));
@@ -1295,9 +1354,14 @@ static void build_installer_ui(GtkApplication *application) {
     gtk_box_append(GTK_BOX(page), grid);
     stack_page(GTK_STACK(stack), page, "account", L("계정", "Account"));
 
-    page = page_new(L("패키지 소스", "Package source"), L("설치는 로컬 미디어를 사용합니다. 원격·미러는 계획 작성만 지원합니다.", "Install from local media. Remote repositories and mirrors support planning only."));
+    gboolean netinstall = g_file_test(NETINSTALL_CONFIG, G_FILE_TEST_IS_REGULAR);
+    page = page_new(L("패키지 소스", "Package source"), netinstall
+        ? L("오프라인 ISO 또는 공식 KI2 저장소를 선택하세요. 온라인 설치에는 유선 DHCP가 필요합니다.", "Choose the offline ISO or official KI2 repository. Online installation requires wired DHCP.")
+        : L("설치는 로컬 미디어를 사용합니다. 원격·미러는 계획 작성만 지원합니다.", "Install from local media. Remote repositories and mirrors support planning only."));
     grid = form_new();
-    ui->source_type = form_dropdown(GTK_GRID(grid), 0, L("소스", "Source"), source_types);
+    const char **labels = ui_korean ? source_labels_ko : source_labels_en;
+    const char *visible_sources[] = {labels[0], labels[1], labels[2], netinstall ? labels[3] : NULL, NULL};
+    ui->source_type = form_dropdown(GTK_GRID(grid), 0, L("소스", "Source"), visible_sources);
     ui->source_location = form_entry(GTK_GRID(grid), 1, L("위치", "Location"), "/run/install-media");
     ui->verify_key = form_entry(GTK_GRID(grid), 2, L("검증 공개키", "Verification public key"), "");
     gtk_box_append(GTK_BOX(page), grid);
@@ -1316,11 +1380,7 @@ static void build_installer_ui(GtkApplication *application) {
             g_key_file_remove_group(ui->media_catalog, "media", NULL);
         }
     }
-    GtkListItemFactory *profile_factory = gtk_signal_list_item_factory_new();
-    g_signal_connect(profile_factory, "setup", G_CALLBACK(profile_option_setup), ui);
-    g_signal_connect(profile_factory, "bind", G_CALLBACK(profile_option_bind), ui);
-    gtk_drop_down_set_list_factory(ui->profile, profile_factory);
-    g_object_unref(profile_factory);
+    refresh_profile_options(ui);
     ui->runtime = form_dropdown(GTK_GRID(grid), 1, L("런타임", "Runtime"), runtimes);
     ui->ai_mode = form_dropdown(GTK_GRID(grid), 2, "AI", ai_modes);
     ui->ai_endpoint = form_entry(GTK_GRID(grid), 3, L("AI 엔드포인트", "AI endpoint"), "http://127.0.0.1:8080/v1/chat/completions");
@@ -1454,6 +1514,7 @@ static void build_installer_ui(GtkApplication *application) {
     gtk_box_append(GTK_BOX(root), footer);
     g_signal_connect(stack, "notify::visible-child-name", G_CALLBACK(navigation_changed), ui);
     g_signal_connect(ui->window, "close-request", G_CALLBACK(installer_close_requested), ui);
+    g_signal_connect(ui->source_type, "notify::selected", G_CALLBACK(source_changed), ui);
     GtkEntry *entries[] = {ui->plan_path, ui->disk, ui->hostname, ui->admin_user,
         ui->admin_password, ui->admin_password_confirm, ui->locale, ui->keymap, ui->timezone,
         ui->network_interface, ui->address, ui->gateway, ui->dns, ui->source_location,

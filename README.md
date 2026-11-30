@@ -8,6 +8,7 @@
 - [공식 홈페이지](https://www.kikios.kr/)
 - [Stage 1~3 → R1 웹 로드맵](https://www.kikios.kr/#roadmap)
 - [공식 다운로드 안내](https://www.kikios.kr/#download) · [GitHub 릴리즈 및 검증 파일](https://github.com/ProjectKIKI/KIKI-OS/releases/tag/v1.3.0)
+- [Netinstall 평가 후보 사용 방법과 재시험 기록](docs/kiki-netinstall-candidate.ko.md)
 - [GNOME 설치 ISO](https://github.com/ProjectKIKI/KIKI-OS/releases/download/v1.3.0/kiki-os-1.3.0-gnome.iso) · [Minimal 설치 ISO](https://github.com/ProjectKIKI/KIKI-OS/releases/download/v1.3.0/kiki-os-1.3.0-minimal.iso) · [오프라인 업데이트 ISO](https://github.com/ProjectKIKI/KIKI-OS/releases/download/v1.3.0/kiki-os-1.3.0-update.iso)
 - [KIKI Build 웹 콘솔](https://cloud-7-3b778824-09936d.lab.terminal-lab.kr/) · 로그인 필요
 

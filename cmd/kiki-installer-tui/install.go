@@ -18,8 +18,8 @@ const rebootPath = "/run/kiki/gui-reboot.request"
 const backendReadyPath = "/run/kiki/tui-backend.ready"
 
 func installRequest(plan InstallPlan, planPath, password, confirmation string) ([]byte, error) {
-	if !ReviewReady(plan) || plan.Source.Type != "local-installer-media" {
-		return nil, fmt.Errorf("a valid local install plan is required")
+	if !ReviewReady(plan) || (plan.Source.Type != "local-installer-media" && plan.Source.Type != onlineSourceType) {
+		return nil, fmt.Errorf("a valid offline or official online install plan is required")
 	}
 	if len(password) < 8 || len(password) > 95 {
 		return nil, fmt.Errorf("password must be 8-95 UTF-8 bytes")
@@ -39,6 +39,9 @@ func installRequest(plan InstallPlan, planPath, password, confirmation string) (
 		{"address", plan.Network.Address}, {"gateway", plan.Network.Gateway}, {"dns", plan.Network.DNS},
 		{"profile", plan.Packages.Profile}, {"runtime", plan.Runtime.ContainerRuntime},
 		{"ai", plan.AI.Mode}, {"ai_endpoint", plan.AI.Endpoint}}
+	if plan.Source.Type == onlineSourceType {
+		fields = append(fields, [2]string{"source", "online"})
+	}
 	for _, name := range plan.Packages.Selected {
 		fields = append(fields, [2]string{"package", name})
 	}
