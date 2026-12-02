@@ -5,9 +5,25 @@
 ## 후보 사용
 
 - GUI는 **패키지 소스 → 공식 온라인 KI2 저장소**에서 선택한다. TUI는 **Package source → online**, CLI는 **5) Package source / trust → 2) Official online KI2 repository** 이후 **10) Start install**에서 Minimal 또는 GNOME을 고른다.
-- 인스톨러에서 유선 DHCP를 사용한다. 여러 유선 장치가 검색되면 장치명 하나를 지정한다. 온라인 설치의 파티션 구성은 가이드 자동 구성이다.
+- **네트워크**에서 유선 장치와 **자동(DHCP)** 또는 **고정 IP**를 선택한다. 고정 IP에는 주소/CIDR, 게이트웨이, DNS가 필요하다. DNS 설정은 **직접 입력**을 선택한다. 여러 유선 장치가 검색되면 장치명 하나를 지정한다. 온라인 설치의 파티션 구성은 가이드 자동 구성이다.
 - 다운로드는 디스크 파티션 생성 전에 진행한다. 연결·서명·무결성·커널 일치 검사에 실패하면 디스크 설치 단계로 넘어가지 않는다. 설치 계획에는 실제 저장소 채널과 SHA-256을 기록하고, ISO에 내장된 기존 오프라인 설치는 로컬 미디어 모드로 실행한다.
 - 표준 ISO 조립에서 `--netinstall-public-key`로 기능을 명시적으로 활성화한다. 키의 DER SHA-256은 프로젝트가 공개한 공식 지문과 일치해야 한다. 후보 부팅 커널의 KI2는 미디어 인덱스와 실제 바이트를 고정한다.
+
+## YAML 무인 설치의 수동 IPv4
+
+기존 OpenStack 설치 시드에 아래 항목을 넣는다. 예시 주소는 시험망에서 할당한 값으로 교체한다.
+
+```yaml
+source: online
+network:
+  mode: static
+  interface: eth0
+  address: 192.0.2.20/24
+  gateway: 192.0.2.1
+  dns: [192.0.2.53]
+```
+
+PyYAML이 설치된 프로비저닝 호스트에서 `umask 077`을 적용한 후 `python3 tools/ki2cloudseed.py compile-yaml < seed.yaml > payload.json`으로 전체 시드를 변환한다. 생성한 JSON 바이트를 기존 시드 서명 절차로 서명해 config-drive에 넣는다. 대상 볼륨 ID, 빈 디스크 확인, 시드 만료 시간, 설치할 패키지 목록 검사는 그대로 적용된다.
 
 ## 저장소 검증
 
