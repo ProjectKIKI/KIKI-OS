@@ -144,6 +144,8 @@ def main():
         shutil.rmtree(cache, ignore_errors=True)
         print(f'Online repository preparation failed: {error}', file=sys.stderr)
         detail = ' '.join(str(error).split())[:240]
+        if isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)) and error.cmd[:2] == ['/bin/busybox', 'udhcpc']:
+            detail = 'DHCP could not obtain an IP address. Check the network cable or VM switch, then retry.'
         (state / 'netinstall-error').write_text(detail, encoding='utf-8')
         return 1
     return 0

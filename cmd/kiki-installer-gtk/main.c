@@ -962,7 +962,9 @@ static void append_backend_failure(InstallerUI *ui) {
     if (length <= 0) return;
     buffer[length] = '\0';
     g_autofree char *text = g_utf8_make_valid(buffer, length);
-    append_progress_log(ui, text);
+    g_autoptr(GRegex) terminal_codes = g_regex_new("\\x1b\\[[0-?]*[ -/]*[@-~]|[\\x01-\\x08\\x0b-\\x1f\\x7f]", 0, 0, NULL);
+    g_autofree char *plain = g_regex_replace_literal(terminal_codes, text, -1, 0, "", 0, NULL);
+    append_progress_log(ui, plain);
 }
 
 /* Lack of progress is advisory, never evidence that disk writes have stopped. */
@@ -995,6 +997,11 @@ static gboolean poll_install_progress(gpointer data) {
     g_autofree char *percent_text = progress_value(contents, "percent");
     g_autofree char *phase = progress_value(contents, "phase");
     g_autofree char *message = progress_value(contents, "message");
+    const char *dhcp_failure = "DHCP could not obtain an IP address. Check the network cable or VM switch, then retry.";
+    if (g_str_equal(state, "failed") && g_strcmp0(message, dhcp_failure) == 0) {
+        g_free(message);
+        message = g_strdup(L("DHCP로 IP 주소를 받지 못했습니다. 네트워크 케이블이나 가상 스위치 연결을 확인한 뒤 다시 시도하세요.", dhcp_failure));
+    }
     g_autofree char *packages_installed_text = progress_value(contents, "packages_installed");
     g_autofree char *packages_total_text = progress_value(contents, "packages_total");
     g_autofree char *package = progress_value(contents, "package");
