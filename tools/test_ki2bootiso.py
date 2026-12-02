@@ -738,6 +738,7 @@ static void write_gui_install_progress(const char *state, int percent, const cha
 }
 #define MAX_SELECTED_PACKAGES 96
 #define PACKAGE_NAME_LEN 64
+#define GUI_INSTALL_REQUEST_PATH "/run/kiki/gui-install.request"
 static int selected_package_count = 1;
 static char selected_packages[96][64] = {"app"};
 static size_t append_string(char *b, size_t n, size_t o, const char *s) {

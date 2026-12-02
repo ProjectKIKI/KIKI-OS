@@ -2103,8 +2103,11 @@ func checkSource(plan InstallPlan) Check {
 		if !contains(onlineProfiles, plan.Packages.Profile) || plan.AI.Mode != "off" || plan.Runtime.ContainerRuntime != "none" {
 			return Check{Name: "Source", State: "BLOCK", Summary: "online installation requires Minimal or GNOME with AI and container runtime off"}
 		}
-		if plan.Network.Mode != "dhcp" {
-			return Check{Name: "Source", State: "BLOCK", Summary: "online installation requires one wired DHCP interface"}
+		if plan.Network.Mode != "dhcp" && plan.Network.Mode != "static" {
+			return Check{Name: "Source", State: "BLOCK", Summary: "online installation requires one wired interface"}
+		}
+		if plan.Network.Mode == "static" && (plan.Network.Gateway == "" || strings.TrimSpace(plan.Network.DNS) == "") {
+			return Check{Name: "Source", State: "BLOCK", Summary: "online static IPv4 requires a gateway and DNS"}
 		}
 		return Check{Name: "Source", State: "PENDING", Summary: "official KI2 repository; signature and package verification before disk changes"}
 	}

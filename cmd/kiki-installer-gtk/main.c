@@ -105,6 +105,7 @@ typedef struct {
     gboolean install_started;
     gboolean install_complete;
     gboolean install_failed;
+    gboolean retry_network;
 } InstallerUI;
 
 static void installer_ui_free(gpointer data) {
@@ -479,9 +480,9 @@ static void add_arg(GPtrArray *args, const char *name, const char *value) {
 static gboolean validate_gui(InstallerUI *ui, GError **error) {
     if (g_str_equal(selected_source(ui), "online") &&
         (!media_available(ui, "profile", selected_profile(ui)) ||
-         !g_str_equal(selected_network_mode(ui), "dhcp"))) {
+         g_str_equal(selected_network_mode(ui), "off"))) {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
-                    L("온라인 설치에는 Minimal 또는 GNOME과 유선 DHCP 연결이 필요합니다.", "Online installation requires Minimal or GNOME and a wired DHCP connection."));
+                    L("온라인 설치에는 Minimal 또는 GNOME과 유선 네트워크 연결이 필요합니다.", "Online installation requires Minimal or GNOME and a wired network connection."));
         return FALSE;
     }
     if (g_str_equal(selected_source(ui), "local")) {
@@ -1051,7 +1052,9 @@ static gboolean poll_install_progress(gpointer data) {
         gtk_label_set_text(ui->progress_phase, L("설치 실패", "Installation failed"));
         gtk_label_set_text(ui->progress_message,
                            message && *message ? message : L("설치에 실패했습니다. 콘솔 로그를 확인하세요.", "Installation failed. Check the console log."));
-        gtk_button_set_label(ui->reboot_button, L("인스톨러 종료", "Close installer"));
+        ui->retry_network = g_strcmp0(phase, "온라인 설치 준비 실패") == 0 &&
+                            g_file_test("/run/kiki/netinstall-error", G_FILE_TEST_IS_REGULAR);
+        gtk_button_set_label(ui->reboot_button, ui->retry_network ? L("네트워크 설정", "Network settings") : L("인스톨러 종료", "Close installer"));
         gtk_widget_set_visible(GTK_WIDGET(ui->reboot_button), TRUE);
         gtk_widget_set_sensitive(GTK_WIDGET(ui->reboot_button), TRUE);
         gtk_window_set_deletable(ui->window, TRUE);
@@ -1067,6 +1070,21 @@ static gboolean poll_install_progress(gpointer data) {
 
 static void request_reboot(GtkButton *button, gpointer data) {
     InstallerUI *ui = data;
+    if (ui->retry_network) {
+        ui->retry_network = FALSE;
+        ui->install_started = FALSE;
+        ui->install_failed = FALSE;
+        gtk_check_button_set_active(ui->destructive_confirm, FALSE);
+        gtk_widget_set_visible(GTK_WIDGET(button), FALSE);
+        gtk_button_set_label(button, L("확인 후 재부팅", "Confirm and reboot"));
+        gtk_widget_remove_css_class(GTK_WIDGET(ui->progress_phase), "error");
+        gtk_widget_set_sensitive(ui->sidebar, TRUE);
+        gtk_stack_set_visible_child_name(ui->stack, "network");
+        gtk_stack_page_set_visible(gtk_stack_get_page(ui->stack, gtk_stack_get_child_by_name(ui->stack, "progress")), FALSE);
+        gtk_label_set_text(ui->status, L("설정 확인 후 암호와 디스크 삭제 동의를 다시 입력하세요.", "Review the settings, re-enter your password and confirm disk erasure again."));
+        g_unlink(GUI_INSTALL_PROGRESS_PATH);
+        return;
+    }
     if (!ui->install_complete) {
         g_application_quit(g_application_get_default());
         return;
@@ -1171,6 +1189,10 @@ static void navigate(GtkButton *button, gpointer data) {
                        !*gtk_editable_get_text(GTK_EDITABLE(ui->address))) {
                 invalid = GTK_WIDGET(ui->address);
                 message = L("고정 IP의 주소/CIDR를 입력하세요.", "Enter the static IP address and CIDR prefix.");
+            } else if (g_str_equal(selected_source(ui), "online") && g_str_equal(selected_network_mode(ui), "static") &&
+                       (!*gtk_editable_get_text(GTK_EDITABLE(ui->gateway)) || !*gtk_editable_get_text(GTK_EDITABLE(ui->dns)))) {
+                invalid = !*gtk_editable_get_text(GTK_EDITABLE(ui->gateway)) ? GTK_WIDGET(ui->gateway) : GTK_WIDGET(ui->dns);
+                message = L("온라인 설치에 사용할 게이트웨이와 DNS를 입력하세요.", "Enter a gateway and DNS for online installation.");
             }
         } else if (g_str_equal(name, "account")) {
             const char *password = gtk_editable_get_text(GTK_EDITABLE(ui->admin_password));

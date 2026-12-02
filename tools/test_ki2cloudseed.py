@@ -31,6 +31,17 @@ class CloudSeedTests(unittest.TestCase):
             (sysblock/'sda/sda1').mkdir();(sysblock/'sda/sda1/partition').write_text('1')
             with self.assertRaisesRegex(ValueError,'already has partitions'):cloud.choose_disk(self.seed(),sysblock,probe=False)
 
+    def test_static_online_seed_address_survives_handoff(self):
+        seed = self.seed()
+        seed.update(source='online', network=dict(mode='static', interface='eth0', address='192.0.2.20/24',
+                                                 gateway='192.0.2.1', dns=['192.0.2.53', '192.0.2.54']))
+        cloud.validate_seed(seed, 1000)
+        self.assertEqual(cloud.network_fields(seed), dict(network='static', network_interface='eth0',
+                         address='192.0.2.20/24', gateway='192.0.2.1', dns='192.0.2.53 192.0.2.54'))
+        seed['network']['address'] = '192.0.2.20'
+        with self.assertRaises(ValueError):
+            cloud.validate_seed(seed, 1000)
+
     def test_ambiguous_or_nonempty_target_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             sysblock=Path(temp)

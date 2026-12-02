@@ -3,6 +3,7 @@ import argparse
 import fnmatch
 import hashlib
 import http.client
+import ipaddress
 import json
 from pathlib import Path
 import re
@@ -51,7 +52,7 @@ def official_get():
     return lambda url: opener.open(url, timeout=30)
 
 
-def configure_dhcp(match, script):
+def configure_network(match, mode, address, gateway, dns, script):
     links = []
     for link in sorted(Path('/sys/class/net').iterdir()):
         if (not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', link.name) or link.name.startswith('-') or
@@ -63,9 +64,20 @@ def configure_dhcp(match, script):
     matches = [name for name in links if name == match]
     candidates = matches or links
     if len(candidates) != 1:
-        raise ki2media.MediaError('select one wired interface by name for online DHCP installation')
+        raise ki2media.MediaError('select one wired interface by name for online installation')
     link = candidates[0]
+    if mode == 'static':
+        if '/' not in address or not gateway or not dns.split():
+            raise ki2media.MediaError('online static IPv4 requires an address/prefix, gateway and DNS')
+        address = str(ipaddress.IPv4Interface(address))
+        gateway = str(ipaddress.IPv4Address(gateway))
+        servers = [str(ipaddress.IPv4Address(value)) for value in dns.split()]
     subprocess.run(['/bin/busybox', 'ip', 'link', 'set', 'dev', link, 'up'], check=True, timeout=10)
+    if mode == 'static':
+        subprocess.run(['/bin/busybox', 'ip', '-4', 'addr', 'replace', address, 'dev', link], check=True, timeout=10)
+        subprocess.run(['/bin/busybox', 'ip', '-4', 'route', 'replace', 'default', 'via', gateway, 'dev', link], check=True, timeout=10)
+        Path('/etc/resolv.conf').write_text(''.join(f'nameserver {server}\n' for server in servers))
+        return
     subprocess.run(['/bin/busybox', 'udhcpc', '-f', '-n', '-q', '-t', '5', '-T', '3',
                     '-i', link, '-s', str(script)], check=True, timeout=30)
 
@@ -114,6 +126,10 @@ def main():
     parser.add_argument('--boot-media', type=Path, required=True)
     parser.add_argument('--profile', required=True, choices=PROFILES)
     parser.add_argument('--interface', required=True)
+    parser.add_argument('--mode', choices=('dhcp', 'static'), default='dhcp')
+    parser.add_argument('--address', default='')
+    parser.add_argument('--gateway', default='')
+    parser.add_argument('--dns', default='')
     args = parser.parse_args()
     state = Path('/run/kiki')
     cache = state / 'netinstall-media'
@@ -128,7 +144,8 @@ def main():
         kernel_digests = [entry['sha256'] for entry in boot_index['packages'] if entry['name'] == 'linux']
         if len(kernel_digests) != 1 or kernel_digests[0] != config['kernel_sha256']:
             raise ki2media.MediaError('unexpected installer boot kernel package')
-        configure_dhcp(args.interface, Path(__file__).with_name('ki2netinstall-dhcp.sh'))
+        configure_network(args.interface, args.mode, args.address, args.gateway, args.dns,
+                          Path(__file__).with_name('ki2netinstall-dhcp.sh'))
         available = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines()
                              if line.startswith('MemAvailable:'))) * 1024
         selected, origin = stage(cache, get=official_get(), repository=OFFICIAL_REPOSITORY,

@@ -2621,7 +2621,8 @@ static int run_busybox_tar_extract(const char *package_path, const char *target_
     return run_program("/bin/busybox", argv);
 }
 
-static int prepare_install_packages(const char *media_root, const char *online_profile, const char *interface) {
+static int prepare_install_packages(const char *media_root, const char *online_profile, const char *interface,
+                                    const char *mode, const char *address, const char *gateway, const char *dns) {
     char names[MAX_SELECTED_PACKAGES * PACKAGE_NAME_LEN + 1];
     size_t out = 0;
     for (int i = 0; i < selected_package_count; i++) {
@@ -2644,7 +2645,8 @@ static int prepare_install_packages(const char *media_root, const char *online_p
     char *online_argv[] = {
         "/usr/bin/python3", "-B", "/usr/lib/kiki-installer/ki2netinstall.py",
         "--boot-media", (char *)media_root, "--profile", (char *)online_profile,
-        "--interface", (char *)interface, NULL,
+        "--interface", (char *)interface, "--mode", (char *)mode, "--address", (char *)address,
+        "--gateway", (char *)gateway, "--dns", (char *)dns, NULL,
     };
     char **argv = online_profile ? online_argv : local_argv;
     remove_file("/run/kiki/netinstall-error");
@@ -2658,7 +2660,9 @@ static int prepare_install_packages(const char *media_root, const char *online_p
             "설치 매체의 서명, 인덱스 또는 패키지를 검증할 수 없습니다. 매체의 SHA-256을 확인하세요.";
         if (online_profile && read_small_file_raw("/run/kiki/netinstall-error", detail, sizeof(detail), &detail_len) && detail_len > 0)
             message = detail;
-        write_gui_install_progress("failed", gui_install_last_percent, "패키지 준비 실패 · 디스크 변경 전", message);
+        if (online_profile) remove_file(GUI_INSTALL_REQUEST_PATH);
+        write_gui_install_progress("failed", gui_install_last_percent,
+                                   online_profile ? "온라인 설치 준비 실패" : "패키지 준비 실패 · 디스크 변경 전", message);
         return 0;
     }
     long len = 0;
@@ -2677,7 +2681,7 @@ static int prepare_install_packages(const char *media_root, const char *online_p
 }
 
 static int verify_install_media(const char *media_root) {
-    return prepare_install_packages(media_root, NULL, NULL);
+    return prepare_install_packages(media_root, NULL, NULL, NULL, NULL, NULL, NULL);
 }
 
 static int format_esp_partition(const char *esp_part) {
@@ -4986,13 +4990,14 @@ static void run_guided_package_installer_impl(int quick_mode, int unattended_mod
             say("Online installation requires an administrator password of at least 8 bytes. No disk changes started.\n");
             return;
         }
-        if (!network.enabled || !network.dhcp4) {
-            say("Netinstall requires a wired DHCP connection. No disk changes started.\n");
+        if (!network.enabled) {
+            say("Netinstall requires a wired network connection. No disk changes started.\n");
             return;
         }
         if (gui_request)
             write_gui_install_progress("running", 16, "온라인 저장소 검증", "패키지를 내려받고 서명과 SHA-256을 확인합니다.");
-        if (!prepare_install_packages(media_root, selected_package_profile, network.match_name)) return;
+        if (!prepare_install_packages(media_root, selected_package_profile, network.match_name,
+                                      network.dhcp4 ? "dhcp" : "static", network.address, network.gateway, network.dns)) return;
         package_root = NETINSTALL_MEDIA;
         path3(index_path, sizeof(index_path), package_root, "/kiki/repo/index.x86_64.json", "");
     } else if (!verify_install_media(media_root)) return;
@@ -5453,6 +5458,7 @@ static int try_graphical_installer(void) {
         sleep_msec(100);
     }
 
+process_graphical_request:;
     struct gui_install_request request;
     gui_install_active = 1;
     gui_install_succeeded = 0;
@@ -5485,7 +5491,10 @@ static int try_graphical_installer(void) {
        graphical completion/reboot wait. Also clear failed parse remnants. */
     for (size_t i = 0; i < sizeof(request); i++) ((volatile char *)&request)[i] = 0;
 
+    int allow_network_retry = !gui_install_succeeded && gui_failure_reported &&
+        gui_install_last_percent == 16 && file_exists("/run/kiki/netinstall-error");
     for (;;) {
+        if (allow_network_retry && file_exists(GUI_INSTALL_REQUEST_PATH)) goto process_graphical_request;
         if (gui_install_succeeded && file_exists(GUI_REBOOT_REQUEST_PATH)) {
             write_gui_install_progress("rebooting", 100, "재부팅", "사용자 확인을 받았습니다. 시스템을 재부팅합니다.");
             say("Graphical installer received explicit reboot confirmation.\n");

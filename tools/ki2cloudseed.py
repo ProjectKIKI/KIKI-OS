@@ -8,6 +8,7 @@ import argparse
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -72,6 +73,28 @@ def private(path, data):
         out.write(data.encode() if isinstance(data, str) else data)
 
 
+def network_fields(seed):
+    config = seed.get('network', {'mode': 'dhcp'})
+    if not isinstance(config, dict) or config.keys() - {'mode', 'interface', 'address', 'gateway', 'dns'}:
+        raise ValueError('invalid network settings')
+    mode = config.get('mode')
+    interface = config.get('interface', 'en* eth*')
+    if not isinstance(interface, str) or not re.fullmatch(r'[A-Za-z0-9_.:*?-]{1,15}(?: [A-Za-z0-9_.:*?-]{1,15}){0,4}', interface):
+        raise ValueError('invalid network interface')
+    fields = {'network': mode, 'network_interface': interface}
+    if mode == 'static':
+        address = config.get('address', '')
+        servers = config.get('dns', [])
+        if (not isinstance(address, str) or '/' not in address or not isinstance(config.get('gateway'), str) or
+                not isinstance(servers, list) or not 1 <= len(servers) <= 6 or not all(isinstance(s, str) for s in servers)):
+            raise ValueError('static IPv4 requires a CIDR and DNS server list')
+        fields.update(address=str(ipaddress.IPv4Interface(address)), gateway=str(ipaddress.IPv4Address(config.get('gateway', ''))),
+                      dns=' '.join(str(ipaddress.IPv4Address(server)) for server in servers))
+    elif mode != 'dhcp' or config.keys() & {'address', 'gateway', 'dns'}:
+        raise ValueError('invalid DHCP settings')
+    return fields
+
+
 def validate_seed(seed, now=None):
     if seed.get('schema') != 'kiki-cloud-install-v1':
         raise ValueError('unsupported cloud installation seed')
@@ -101,6 +124,9 @@ def validate_seed(seed, now=None):
         raise ValueError('invalid package name')
     if not re.fullmatch(r'[a-f0-9]{64}', seed.get('catalog_sha256', '')):
         raise ValueError('invalid catalogue hash')
+    if seed.get('source', 'local') not in ('local', 'online'):
+        raise ValueError('invalid install source')
+    network_fields(seed)
     return seed
 
 
@@ -186,7 +212,8 @@ def prepare():
     fields = {'version': '2', 'plan': '/run/kiki/cloud-install-plan.yaml', 'disk': disk,
               'swap': 'off', 'hostname': seed['hostname'], 'user': seed['username'], 'password': seed['password'],
               'confirmed': 'INSTALL '+disk, 'locale': 'ko_KR.UTF-8', 'keymap': 'us', 'timezone': 'Asia/Seoul',
-              'network': 'dhcp', 'profile': seed['profile'], 'runtime': 'profile-default', 'ai': 'off'}
+              **network_fields(seed), 'source': seed.get('source', 'local'), 'profile': seed['profile'],
+              'runtime': 'none' if seed.get('source') == 'online' else 'profile-default', 'ai': 'off'}
     private(REQUEST, ''.join(k+'='+v+'\n' for k, v in fields.items())+''.join('package='+p+'\n' for p in seed['packages']))
     report('KIKI_CLOUD_INSTALL_AUTHORIZED '+seed['job_id'])
     return 0
@@ -265,9 +292,15 @@ static void run_guided_package_installer_with_request(''')
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['prepare', 'finalize', 'complete', 'failure'])
+    parser.add_argument('action', choices=['prepare', 'finalize', 'complete', 'failure', 'compile-yaml'])
     args = parser.parse_args()
     try:
+        if args.action == 'compile-yaml':
+            # On the provisioning host, before signing the existing JSON envelope.
+            import yaml
+            seed = validate_seed(yaml.safe_load(sys.stdin))
+            print(json.dumps(seed, ensure_ascii=False, separators=(',', ':')))
+            return 0
         if args.action == 'prepare': return prepare()
         if args.action == 'finalize': finalize()
         elif args.action == 'complete': complete()
