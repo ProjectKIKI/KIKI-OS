@@ -45,6 +45,30 @@ func TestGnomeDesktopProfileAndGroup(t *testing.T) {
 	}
 }
 
+func TestLocalMediaTrustFollowsCheckedMedia(t *testing.T) {
+	plan := NewDefaultPlan("minimal-systemd")
+	plan.Source.Type = "local-installer-media"
+	plan.Source.RepoIndex = "/media/kiki/repo/index.x86_64.json"
+	plan.Source.MediaRoot = "/media"
+	plan.Source.checkedMediaRoot = "/media"
+	for _, scenario := range []struct{ trust, state, summary string }{
+		{"", "PENDING", "signature verification pending"},
+		{"verified", "OK", "Ed25519 verified"},
+		{"failed", "BLOCK", "signature verification failed"},
+	} {
+		plan.Source.mediaTrust = scenario.trust
+		check := checkSource(plan)
+		if check.State != scenario.state || !strings.Contains(check.Summary, scenario.summary) {
+			t.Fatalf("trust %q: %+v", scenario.trust, check)
+		}
+	}
+	plan.Source.mediaTrust = "verified"
+	plan.Source.MediaRoot = "/other-media"
+	if summary := dashboardSourceSummary(plan); !strings.Contains(summary, "verification pending") {
+		t.Fatalf("reused signature status for a different media root: %s", summary)
+	}
+}
+
 func TestAIConsoleRuntimeMatchesStageOne(t *testing.T) {
 	plan := NewDefaultPlan("server-core")
 	for _, mode := range []string{"local", "remote", "off", "local"} {
@@ -344,7 +368,8 @@ func TestRenderDashboardShowsPlanStatus(t *testing.T) {
 		"[!] Disk",
 		"[OK] Network",
 		"[OK] Account",
-		"[OK] Source",
+		"[ ] Source",
+		"signature verification pending",
 		"[ ] Profile",
 		"[ ] Runtime",
 		"[OK] AI",

@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import re
+import sys
 import tarfile
 from pathlib import Path
 
@@ -10,6 +11,10 @@ import ki2repo
 
 
 class MediaError(RuntimeError):
+    pass
+
+
+class MediaSignatureError(MediaError):
     pass
 
 
@@ -63,9 +68,9 @@ def verify_index(root, public_key):
         raise MediaError("invalid metadata architecture")
     security = metadata.get("security")
     if not isinstance(security, dict) or security.get("signed") is not True:
-        raise MediaError("repository signature required")
+        raise MediaSignatureError("repository signature required")
     if security.get("algorithm") != "ed25519" or not ki2repo.verify_metadata_ed25519(metadata, key):
-        raise MediaError("repository Ed25519 verification failed")
+        raise MediaSignatureError("repository Ed25519 verification failed")
     index_bytes = index_path.read_bytes()
     index_record = metadata.get("index")
     if not isinstance(index_record, dict):
@@ -166,6 +171,19 @@ def record_installed_state(media_root, target_root, selected, public_key, *, sta
 
 
 def main():
+    if sys.argv[1:2] == ['inspect-installer-index']:
+        probe = argparse.ArgumentParser(description="Inspect the attached ISO index before opening the GTK installer")
+        probe.add_argument('media_root', type=Path)
+        args = probe.parse_args(sys.argv[2:])
+        outcome = 'verified'
+        try:
+            verify_index(args.media_root.resolve(strict=True), Path('/etc/ki2/trust/installer-repo.ed25519.pub'))
+        except MediaSignatureError:
+            outcome = 'invalid-signature'
+        except (MediaError, OSError, ValueError, ki2repo.Ki2RepoError):
+            outcome = 'invalid-index'
+        Path('/run/kiki/installer-index-status').write_text(outcome, encoding='ascii')
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--media-root", type=Path, required=True)
     parser.add_argument("--public-key", type=Path, required=True)

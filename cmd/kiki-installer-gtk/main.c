@@ -70,6 +70,7 @@ typedef struct {
     GtkDropDown *swap_mode;
     GtkDropDown *network_mode;
     GtkDropDown *source_type;
+    GtkWidget *source_buttons[2];
     GtkDropDown *profile;
     GtkDropDown *runtime;
     GtkDropDown *ai_mode;
@@ -88,6 +89,7 @@ typedef struct {
     GtkLabel *package_count;
     GtkLabel *progress_message;
     GtkTextBuffer *progress_log;
+    GtkExpander *log_expander;
     GtkButton *reboot_button;
     char *last_progress_message;
     char progress_fingerprint[65];
@@ -373,6 +375,18 @@ static void disk_changed(GObject *object, GParamSpec *spec, gpointer data) {
     }
 }
 
+static const char *boot_status(void) {
+    if (!g_file_test("/sys/firmware/efi", G_FILE_TEST_IS_DIR))
+        return L("부팅 방식: UEFI 감지되지 않음", "Boot mode: UEFI not detected");
+    g_autofree char *data = NULL;
+    gsize size = 0;
+    if (!g_file_get_contents("/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c",
+                             &data, &size, NULL) || size != 5 || (data[4] != 0 && data[4] != 1))
+        return L("부팅 방식: UEFI · 보안 부팅: 확인 불가", "Boot mode: UEFI · Secure Boot: unknown");
+    return data[4] ? L("부팅 방식: UEFI · 보안 부팅: 켜짐", "Boot mode: UEFI · Secure Boot: on")
+                   : L("부팅 방식: UEFI · 보안 부팅: 꺼짐", "Boot mode: UEFI · Secure Boot: off");
+}
+
 static void update_review(InstallerUI *ui) {
     const char *network = selected_network_mode(ui);
     const char *source = selected_source(ui);
@@ -423,7 +437,8 @@ static void update_review(InstallerUI *ui) {
         dropdown_text(ui->profile), gtk_editable_get_text(GTK_EDITABLE(ui->package_groups)),
         dropdown_text(ui->runtime), ai,
         gtk_editable_get_text(GTK_EDITABLE(ui->plan_path)));
-    gtk_text_buffer_set_text(ui->review, text, -1);
+    g_autofree char *summary = g_strdup_printf("%s\n%s", boot_status(), text);
+    gtk_text_buffer_set_text(ui->review, summary, -1);
     if (g_str_equal(selected_profile(ui), "desktop-gnome") || strstr(gtk_editable_get_text(GTK_EDITABLE(ui->package_groups)), "desktop-gnome")) {
         gtk_text_buffer_insert_at_cursor(ui->review, L("\n\n로그인 화면: GDM · 기본 부팅: 그래픽 데스크톱 · 복구 콘솔: tty2", "\n\nLogin: GDM · Default boot: graphical desktop · Recovery console: tty2"), -1);
     }
@@ -615,6 +630,20 @@ static void plan_finished(GObject *source, GAsyncResult *result, gpointer data) 
 
 static void begin_plan(InstallerUI *ui, gboolean install) {
     if (ui->planning || ui->install_started) return;
+    g_autofree char *trust = NULL;
+    if (g_str_equal(selected_source(ui), "local") &&
+        g_str_equal(gtk_editable_get_text(GTK_EDITABLE(ui->source_location)), "/run/install-media") &&
+        g_file_get_contents("/run/kiki/installer-index-status", &trust, NULL, NULL) &&
+        (g_str_equal(trust, "invalid-signature") || g_str_equal(trust, "invalid-index"))) {
+        gtk_label_set_text(ui->status, g_str_equal(trust, "invalid-signature")
+            ? L("설치 매체의 Ed25519 서명을 검증할 수 없습니다. ISO를 다시 확인하세요. 디스크 변경 전입니다.",
+                "The installation media failed Ed25519 signature verification. Check the ISO. No disk changes have started.")
+            : L("설치 매체의 패키지 인덱스를 검증할 수 없습니다. ISO를 확인하세요.",
+                "The installation media package index could not be verified. Check the ISO."));
+        gtk_widget_add_css_class(GTK_WIDGET(ui->status), "error");
+        gtk_check_button_set_active(ui->destructive_confirm, FALSE);
+        return;
+    }
     g_autoptr(GError) error = NULL;
     if (!validate_gui(ui, &error)) {
         gtk_label_set_text(ui->status, error->message);
@@ -666,9 +695,21 @@ static void configuration_changed(GObject *object, gpointer detail, gpointer dat
     gtk_check_button_set_active(ui->destructive_confirm, FALSE);
 }
 
+static void choose_source(GtkButton *button, gpointer data) {
+    InstallerUI *ui = data;
+    gtk_drop_down_set_selected(ui->source_type, GTK_WIDGET(button) == ui->source_buttons[0] ? 0 : 3);
+}
+
 static void source_changed(GObject *object, GParamSpec *spec, gpointer data) {
     InstallerUI *ui = data;
     gboolean online = g_str_equal(selected_source(ui), "online");
+    for (guint i = 0; i < G_N_ELEMENTS(ui->source_buttons); i++) {
+        if (!ui->source_buttons[i]) continue;
+        if (gtk_drop_down_get_selected(ui->source_type) == (i == 0 ? 0u : 3u))
+            gtk_widget_add_css_class(ui->source_buttons[i], "suggested-action");
+        else
+            gtk_widget_remove_css_class(ui->source_buttons[i], "suggested-action");
+    }
     gtk_editable_set_editable(GTK_EDITABLE(ui->source_location), !online);
     gtk_editable_set_editable(GTK_EDITABLE(ui->verify_key), !online);
     if (online) {
@@ -901,6 +942,9 @@ static void append_progress_log(InstallerUI *ui, const char *message) {
     if (!message || !*message || g_strcmp0(message, ui->last_progress_message) == 0) return;
     GtkTextIter end;
     gtk_text_buffer_get_end_iter(ui->progress_log, &end);
+    g_autoptr(GDateTime) now = g_date_time_new_now_local();
+    g_autofree char *timestamp = g_date_time_format(now, "%H:%M:%S  ");
+    gtk_text_buffer_insert(ui->progress_log, &end, timestamp, -1);
     gtk_text_buffer_insert(ui->progress_log, &end, message, -1);
     gtk_text_buffer_insert(ui->progress_log, &end, "\n", 1);
     g_free(ui->last_progress_message);
@@ -996,6 +1040,7 @@ static gboolean poll_install_progress(gpointer data) {
         ui->install_failed = TRUE;
         append_backend_failure(ui);
         gtk_widget_add_css_class(GTK_WIDGET(ui->progress_phase), "error");
+        gtk_expander_set_expanded(ui->log_expander, TRUE);
         gtk_label_set_text(ui->progress_phase, L("설치 실패", "Installation failed"));
         gtk_label_set_text(ui->progress_message,
                            message && *message ? message : L("설치에 실패했습니다. 콘솔 로그를 확인하세요.", "Installation failed. Check the console log."));
@@ -1077,7 +1122,7 @@ static void review_clicked(GtkButton *button, gpointer data) {
 }
 
 static const char *wizard_pages[] = {
-    "welcome", "localization", "disk", "network", "account", "source", "profile", "review"
+    "welcome", "localization", "disk", "network", "account", "profile", "review"
 };
 
 static void navigation_changed(GObject *object, GParamSpec *spec, gpointer data) {
@@ -1158,26 +1203,6 @@ static gboolean installer_close_requested(GtkWindow *window, gpointer data) {
     return ui->planning || (ui->install_started && !ui->install_complete && !ui->install_failed);
 }
 
-static GtkWidget *welcome_item(const char *number, const char *title, const char *description) {
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-    gtk_widget_add_css_class(box, "welcome-item");
-    GtkWidget *badge = gtk_label_new(number);
-    gtk_widget_add_css_class(badge, "step-badge");
-    gtk_widget_set_halign(badge, GTK_ALIGN_START);
-    gtk_box_append(GTK_BOX(box), badge);
-    GtkWidget *heading = gtk_label_new(title);
-    gtk_label_set_xalign(GTK_LABEL(heading), 0);
-    gtk_widget_add_css_class(heading, "card-title");
-    gtk_box_append(GTK_BOX(box), heading);
-    GtkWidget *body = gtk_label_new(description);
-    gtk_label_set_wrap(GTK_LABEL(body), TRUE);
-    gtk_label_set_xalign(GTK_LABEL(body), 0);
-    gtk_label_set_max_width_chars(GTK_LABEL(body), 22);
-    gtk_widget_add_css_class(body, "dim-label");
-    gtk_box_append(GTK_BOX(box), body);
-    return box;
-}
-
 static void status_changed(GObject *object, GParamSpec *spec, gpointer data) {
     (void)spec; (void)data;
     GtkLabel *label = GTK_LABEL(object);
@@ -1246,7 +1271,7 @@ static void build_installer_ui(GtkApplication *application) {
     gtk_widget_add_css_class(header, "kiki-header");
     GtkWidget *brand = brand_image();
     if (brand) gtk_header_bar_pack_start(GTK_HEADER_BAR(header), brand);
-    GtkWidget *title = gtk_label_new(L("KIKI OS 설치", "KIKI OS Installer"));
+    GtkWidget *title = gtk_label_new(L("KIKI OS 인스톨러", "KIKI OS Installer"));
     gtk_widget_add_css_class(title, "title-3");
     gtk_header_bar_set_title_widget(GTK_HEADER_BAR(header), title);
     gtk_window_set_titlebar(ui->window, header);
@@ -1268,20 +1293,40 @@ static void build_installer_ui(GtkApplication *application) {
     gtk_box_append(GTK_BOX(content), stack);
     gtk_box_append(GTK_BOX(root), content);
 
-    GtkWidget *page = page_new(L("KIKI OS를 설치합니다", "Make this computer yours"), L("언어, 설치할 디스크와 계정을 설정하세요. 마지막 단계에서 설정을 확인한 뒤 설치를 시작합니다.", "Choose your language, installation disk, and account. Review your settings before starting installation."));
-    GtkWidget *overview = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-    gtk_box_set_homogeneous(GTK_BOX(overview), TRUE);
-    gtk_box_append(GTK_BOX(overview), welcome_item("01", L("환경 설정", "Personalize"), L("언어와 지역, 네트워크를 설정합니다.", "Set your language, region, and network.")));
-    gtk_box_append(GTK_BOX(overview), welcome_item("02", L("시스템 구성", "Configure"), L("설치할 디스크와 관리자 계정을 선택합니다.", "Choose a disk and administrator account.")));
-    gtk_box_append(GTK_BOX(overview), welcome_item("03", L("확인 후 설치", "Review & install"), L("설정을 검토하고 설치를 시작합니다.", "Review your choices and begin installation.")));
-    gtk_box_append(GTK_BOX(page), overview);
+    gboolean netinstall = g_file_test(NETINSTALL_CONFIG, G_FILE_TEST_IS_REGULAR);
+    GtkWidget *page = page_new(L("설치 방식 선택", "Choose an installation source"), netinstall
+        ? L("이 ISO로 오프라인 설치하거나 유선 네트워크로 공식 KI2 저장소에서 설치하세요.", "Install from this ISO offline or use wired networking for the official KI2 repository.")
+        : L("오프라인 설치에는 이 ISO에 포함된 패키지를 사용합니다.", "Offline installation uses the packages on this ISO."));
+    GtkWidget *sources = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    for (guint i = 0; i < (netinstall ? 2u : 1u); i++) {
+        const char *label = i == 0 ? L("이 ISO로 설치 · 오프라인", "Install from this ISO · Offline")
+                                   : L("공식 KI2 저장소에서 설치 · 온라인", "Install from the official KI2 repository · Online");
+        GtkWidget *button = gtk_button_new_with_label(label);
+        ui->source_buttons[i] = button;
+        if (!i) gtk_widget_add_css_class(button, "suggested-action");
+        gtk_box_append(GTK_BOX(sources), button);
+        g_signal_connect(button, "clicked", G_CALLBACK(choose_source), ui);
+    }
+    gtk_box_append(GTK_BOX(page), sources);
     GtkWidget *grid = form_new();
+    const char **labels = ui_korean ? source_labels_ko : source_labels_en;
+    const char *visible_sources[] = {labels[0], labels[1], labels[2], netinstall ? labels[3] : NULL, NULL};
+    ui->source_type = form_dropdown(GTK_GRID(grid), 0, L("소스", "Source"), visible_sources);
+    ui->source_location = form_entry(GTK_GRID(grid), 1, L("위치", "Location"), "/run/install-media");
+    ui->verify_key = form_entry(GTK_GRID(grid), 2, L("검증 공개키", "Verification public key"), "");
+    GtkWidget *source_options = gtk_expander_new(L("저장소 경로와 계획 전용 옵션", "Repository location and planning options"));
+    gtk_expander_set_child(GTK_EXPANDER(source_options), grid);
+    gtk_box_append(GTK_BOX(page), source_options);
+    GtkWidget *boot = gtk_label_new(boot_status());
+    gtk_label_set_xalign(GTK_LABEL(boot), 0);
+    gtk_box_append(GTK_BOX(page), boot);
+    grid = form_new();
     ui->install_mode = form_dropdown(GTK_GRID(grid), 0, L("설치 모드", "Install mode"), install_modes);
     ui->plan_path = form_entry(GTK_GRID(grid), 1, L("계획 파일", "Plan file"), "/run/kiki/install-plan.yaml");
     GtkWidget *advanced = gtk_expander_new(L("고급 설치 옵션", "Advanced installation options"));
     gtk_expander_set_child(GTK_EXPANDER(advanced), grid);
     gtk_box_append(GTK_BOX(page), advanced);
-    stack_page(GTK_STACK(stack), page, "welcome", L("시작", "Welcome"));
+    stack_page(GTK_STACK(stack), page, "welcome", L("설치 방식", "Installation source"));
 
     page = page_new(L("언어 및 지역", "Language and region"), L("설치한 시스템에서 사용할 언어, 키보드와 시간대를 선택하세요.", "Choose the language, keyboard, and timezone for your installed system."));
     grid = form_new();
@@ -1309,6 +1354,11 @@ static void build_installer_ui(GtkApplication *application) {
     g_signal_connect(ui->disk_device, "notify::selected", G_CALLBACK(disk_changed), ui);
     ui->swap_mode = form_dropdown(GTK_GRID(grid), 2, "Swap", swap_modes);
     gtk_box_append(GTK_BOX(page), grid);
+    GtkWidget *partition_hint = gtk_label_new(L("자동 분할: EFI 시스템 파티션 · 루트(ext4) · 선택적 스왑",
+                                                "Guided layout: EFI System Partition · root (ext4) · optional swap"));
+    gtk_label_set_wrap(GTK_LABEL(partition_hint), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(partition_hint), 0);
+    gtk_box_append(GTK_BOX(page), partition_hint);
     stack_page(GTK_STACK(stack), page, "disk", L("디스크", "Disk"));
 
     page = page_new(L("네트워크", "Network"), L("인터넷에 연결할 장치를 선택하세요. 연결 없이 설치하려면 오프라인을 선택할 수 있습니다.", "Choose a network device, or select offline to install without a connection."));
@@ -1353,19 +1403,6 @@ static void build_installer_ui(GtkApplication *application) {
     gtk_entry_set_input_purpose(ui->admin_password_confirm, GTK_INPUT_PURPOSE_PASSWORD);
     gtk_box_append(GTK_BOX(page), grid);
     stack_page(GTK_STACK(stack), page, "account", L("계정", "Account"));
-
-    gboolean netinstall = g_file_test(NETINSTALL_CONFIG, G_FILE_TEST_IS_REGULAR);
-    page = page_new(L("패키지 소스", "Package source"), netinstall
-        ? L("오프라인 ISO 또는 공식 KI2 저장소를 선택하세요. 온라인 설치에는 유선 DHCP가 필요합니다.", "Choose the offline ISO or official KI2 repository. Online installation requires wired DHCP.")
-        : L("설치는 로컬 미디어를 사용합니다. 원격·미러는 계획 작성만 지원합니다.", "Install from local media. Remote repositories and mirrors support planning only."));
-    grid = form_new();
-    const char **labels = ui_korean ? source_labels_ko : source_labels_en;
-    const char *visible_sources[] = {labels[0], labels[1], labels[2], netinstall ? labels[3] : NULL, NULL};
-    ui->source_type = form_dropdown(GTK_GRID(grid), 0, L("소스", "Source"), visible_sources);
-    ui->source_location = form_entry(GTK_GRID(grid), 1, L("위치", "Location"), "/run/install-media");
-    ui->verify_key = form_entry(GTK_GRID(grid), 2, L("검증 공개키", "Verification public key"), "");
-    gtk_box_append(GTK_BOX(page), grid);
-    stack_page(GTK_STACK(stack), page, "source", L("패키지 소스", "Package source"));
 
     page = page_new(L("프로필 및 AI", "Profile and AI"), L("사용할 환경과 추가 구성을 선택하세요. 현재 미디어에 포함된 구성만 설치할 수 있습니다.", "Choose your environment and optional packages. Availability depends on this installation media."));
     grid = form_new();
@@ -1417,7 +1454,7 @@ static void build_installer_ui(GtkApplication *application) {
     gtk_box_append(GTK_BOX(page), grid);
     stack_page(GTK_STACK(stack), page, "profile", L("프로필 및 AI", "Profile and AI"));
 
-    page = page_new(L("검토", "Review"), L("대상 디스크와 계획을 확인하세요. 데이터 삭제에 동의한 뒤 설치를 시작할 수 있습니다.", "Review the target disk and plan. Confirm data erasure before installation."));
+    page = page_new(L("설치 전 확인", "Review installation"), L("대상 디스크와 계획을 확인하세요. 데이터 삭제에 동의한 뒤 설치를 시작할 수 있습니다.", "Review the target disk and plan. Confirm data erasure before installation."));
     GtkWidget *scroller = gtk_scrolled_window_new();
     gtk_widget_set_vexpand(scroller, TRUE);
     GtkWidget *text = gtk_text_view_new();
@@ -1473,7 +1510,16 @@ static void build_installer_ui(GtkApplication *application) {
     gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(text), GTK_WRAP_WORD_CHAR);
     ui->progress_log = gtk_text_view_get_buffer(GTK_TEXT_VIEW(text));
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), text);
-    gtk_box_append(GTK_BOX(page), scroller);
+    ui->log_expander = GTK_EXPANDER(gtk_expander_new(L("상세 로그", "Detailed log")));
+    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroller), 120);
+    gtk_expander_set_child(ui->log_expander, scroller);
+    gtk_box_append(GTK_BOX(page), GTK_WIDGET(ui->log_expander));
+    if (g_file_test("/run/kiki/diagnostic-console", G_FILE_TEST_IS_REGULAR)) {
+        GtkWidget *hint = gtk_label_new(L("진단 콘솔: Ctrl+Alt+F2   ·   인스톨러 복귀: Ctrl+Alt+F1",
+                                         "Diagnostic console: Ctrl+Alt+F2   ·   Return: Ctrl+Alt+F1"));
+        gtk_label_set_xalign(GTK_LABEL(hint), 0);
+        gtk_box_append(GTK_BOX(page), hint);
+    }
     ui->reboot_button = GTK_BUTTON(gtk_button_new_with_label(L("확인 후 재부팅", "Confirm and reboot")));
     gtk_widget_add_css_class(GTK_WIDGET(ui->reboot_button), "suggested-action");
     gtk_widget_set_halign(GTK_WIDGET(ui->reboot_button), GTK_ALIGN_END);

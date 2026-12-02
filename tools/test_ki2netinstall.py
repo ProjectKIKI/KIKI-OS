@@ -52,6 +52,15 @@ class NetinstallTests(unittest.TestCase):
             self.assertEqual(origin['repository_index_sha256'], metadata['index']['sha256'])
             self.assertEqual([url.rsplit('/', 1)[-1] for url in requests[2:]],
                              ['linux-1.ki2', 'lib-1.ki2', 'desktop-1.ki2'])
+            def interrupted_get(url):
+                if url.endswith('/lib-1.ki2'):
+                    raise ConnectionResetError('connection lost during staging')
+                return get(url)
+
+            requests.clear()
+            with self.assertRaisesRegex(ConnectionResetError, 'connection lost'):
+                ki2netinstall.stage(directory / 'interrupted', **dict(arguments, get=interrupted_get))
+            self.assertNotIn(repository + 'packages/x86_64/desktop-1.ki2', requests)
             requests.clear()
             with self.assertRaisesRegex(ki2media.MediaError, 'kernel differs'):
                 ki2netinstall.stage(directory / 'wrong-kernel', **dict(arguments, kernel_digest='0' * 64))

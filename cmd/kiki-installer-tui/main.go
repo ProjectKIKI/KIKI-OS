@@ -51,6 +51,8 @@ type SourcePlan struct {
 	Channel             string
 	VerifyKey           string
 	DisconnectedInstall bool
+	mediaTrust          string
+	checkedMediaRoot    string
 }
 
 const onlineSourceType = "official-online-repository"
@@ -229,6 +231,7 @@ func main() {
 	sourceType := flag.String("source", "local", "package source: local, online, remote, or mirror")
 	sourceLocation := flag.String("source-location", defaultMediaRoot, "media root, repository URL, or mirror path")
 	verifyKey := flag.String("verify-key", "", "repository verification key")
+	mediaTrust := flag.String("media-trust", "", "local media verification result from Stage-1: verified or failed")
 	aiMode := flag.String("ai", "profile-default", "AI mode: profile-default, local, remote, or off")
 	aiEndpoint := flag.String("ai-endpoint", "", "OpenAI-compatible endpoint override")
 	renderOnly := flag.Bool("render", false, "render dashboard and exit")
@@ -269,6 +272,13 @@ func main() {
 	}
 	if plan.Source.Type != onlineSourceType {
 		plan.Source.VerifyKey = *verifyKey
+	}
+	if *mediaTrust != "" {
+		if !*fullscreen || plan.Source.Type != "local-installer-media" || (*mediaTrust != "verified" && *mediaTrust != "failed") {
+			fatalFlag(fmt.Errorf("media-trust requires a full-screen local installer and a verification result"))
+		}
+		plan.Source.mediaTrust = *mediaTrust
+		plan.Source.checkedMediaRoot = plan.Source.MediaRoot
 	}
 	if *runtimeName != "" {
 		if err := applyRuntime(&plan, *runtimeName); err != nil {
@@ -1939,6 +1949,18 @@ func dashboardLocalizationSummary(plan InstallPlan) string {
 }
 
 func dashboardSourceSummary(plan InstallPlan) string {
+	if plan.Source.Type == "local-installer-media" {
+		trust := "signature verification pending"
+		if plan.Source.MediaRoot == plan.Source.checkedMediaRoot {
+			switch plan.Source.mediaTrust {
+			case "verified":
+				trust = "Ed25519 verified"
+			case "failed":
+				trust = "signature verification failed"
+			}
+		}
+		return fmt.Sprintf("%s, %s", plan.Source.Type, trust)
+	}
 	trust := "unsigned"
 	if plan.Source.VerifyKey != "" {
 		trust = "signature required"
@@ -2085,6 +2107,18 @@ func checkSource(plan InstallPlan) Check {
 			return Check{Name: "Source", State: "BLOCK", Summary: "online installation requires one wired DHCP interface"}
 		}
 		return Check{Name: "Source", State: "PENDING", Summary: "official KI2 repository; signature and package verification before disk changes"}
+	}
+	if plan.Source.Type == "local-installer-media" {
+		state := "PENDING"
+		if plan.Source.MediaRoot == plan.Source.checkedMediaRoot {
+			switch plan.Source.mediaTrust {
+			case "verified":
+				state = "OK"
+			case "failed":
+				state = "BLOCK"
+			}
+		}
+		return Check{Name: "Source", State: state, Summary: dashboardSourceSummary(plan)}
 	}
 	if (plan.Source.Type == "remote-repository" || (plan.Source.Type == "mirror" && strings.HasPrefix(plan.Source.RepoURL, "http"))) && plan.Source.VerifyKey == "" {
 		return Check{Name: "Source", State: "BLOCK", Summary: "remote repository requires a verification key"}

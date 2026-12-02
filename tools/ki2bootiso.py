@@ -59,6 +59,7 @@ typedef unsigned long long u64;
 #define MS_PRIVATE (1UL << 18)
 #define EBUSY 16
 #define EINTR 4
+#define EIO 5
 #define ENOTTY 25
 
 #define SYS_read 0
@@ -158,6 +159,7 @@ static char copy_buffer[1024 * 1024];
 static char preferred_install_disk[128];
 static int gui_install_active = 0;
 static int gui_install_succeeded = 0;
+static int gui_failure_reported = 0;
 static int gui_install_last_percent = 0;
 static int gui_packages_installed = 0;
 static int gui_packages_total = 0;
@@ -411,6 +413,7 @@ static void write_gui_install_progress(const char *state, int percent, const cha
     char content[1024];
     size_t out = 0;
     if (!gui_install_active) return;
+    gui_failure_reported = state && kstrcmp(state, "failed") == 0;
     if (percent < 0) percent = 0;
     if (percent > 100) percent = 100;
     gui_install_last_percent = percent;
@@ -765,12 +768,22 @@ static int fd_is_set(unsigned long *set, int fd) {
 
 #define KIKI_CONSOLE_INPUTS 4
 
+static long console_termios(int fd, long request, struct kiki_termios *settings);
+
 static int open_console_inputs(int fds[KIKI_CONSOLE_INPUTS]) {
     int count = 0;
     fds[count++] = STDIN_FILENO;
     const char *targets[] = {"/dev/tty0", "/dev/console", "/dev/ttyS0", NULL};
     for (int i = 0; targets[i] && count < KIKI_CONSOLE_INPUTS; i++) {
         int fd = kopen(targets[i], O_RDONLY | O_NOCTTY | O_NONBLOCK);
+        if (fd >= 0 && kstrcmp(targets[i], "/dev/ttyS0") == 0) {
+            /* An unconnected Hyper-V COM port can open but return EIO. */
+            struct kiki_termios settings;
+            if (console_termios(fd, KIKI_TCGETS, &settings) == -EIO) {
+                kclose(fd);
+                continue;
+            }
+        }
         if (fd >= 0) fds[count++] = fd;
     }
     return count;
@@ -2634,15 +2647,23 @@ static int prepare_install_packages(const char *media_root, const char *online_p
         "--interface", (char *)interface, NULL,
     };
     char **argv = online_profile ? online_argv : local_argv;
+    remove_file("/run/kiki/netinstall-error");
     say(online_profile ? "Connecting to the official KI2 repository and verifying packages before disk changes...\n" :
                          "Verifying repository signature, index and all package payloads before disk changes...\n");
     if (run_program("/usr/bin/python3", argv) != 0) {
         say("Media verification failed. Disk changes were not started.\n");
+        char detail[512];
+        long detail_len = 0;
+        const char *message = online_profile ? "공식 저장소 연결과 패키지 검증 로그를 확인하세요." :
+            "설치 매체의 서명, 인덱스 또는 패키지를 검증할 수 없습니다. 매체의 SHA-256을 확인하세요.";
+        if (online_profile && read_small_file_raw("/run/kiki/netinstall-error", detail, sizeof(detail), &detail_len) && detail_len > 0)
+            message = detail;
+        write_gui_install_progress("failed", gui_install_last_percent, "패키지 준비 실패 · 디스크 변경 전", message);
         return 0;
     }
     long len = 0;
     if (!read_small_file_raw("/run/kiki/resolved-packages", names, sizeof(names), &len)) return 0;
-    if (names[len - 1] != '\n') return 0;
+    if (len < 1 || names[len - 1] != '\n') return 0;
     selected_clear();
     long start = 0;
     for (long i = 0; i < len; i++) {
@@ -3974,7 +3995,7 @@ static int apply_target_account_setup(const char *target_root, const struct acco
         (char *)account->admin_user,
         NULL,
     };
-    char *argv_chpasswd[] = {"/usr/sbin/chpasswd", NULL, NULL, NULL};
+    char *argv_chpasswd[] = {"/usr/sbin/chpasswd", "-c", "SHA512", NULL};
     char *argv_lock_root[] = {"/usr/bin/passwd", "-l", "root", NULL};
 
     say("Creating admin user: ");
@@ -4000,15 +4021,12 @@ static int apply_target_account_setup(const char *target_root, const struct acco
 #endif
     }
 
-    if (selected_index("kiki-gnome-desktop") >= 0) {
-        char *policy[] = {"/bin/sh", "-c",
-            "set -eu; sed -i 's/^ENCRYPT_METHOD[[:space:]].*/ENCRYPT_METHOD SHA512/' /etc/login.defs; grep -qx 'ENCRYPT_METHOD SHA512' /etc/login.defs", NULL};
-        if (run_chroot_program(target_root, policy[0], policy) != 0) {
-            say("GNOME password policy preparation failed.\n");
-            return 0;
-        }
-        argv_chpasswd[1] = "-c";
-        argv_chpasswd[2] = "SHA512";
+    char *policy[] = {"/bin/sh", "-c",
+        "set -eu; sed -i 's/^ENCRYPT_METHOD[[:space:]].*/ENCRYPT_METHOD SHA512/' /etc/login.defs; "
+        "grep -qx 'ENCRYPT_METHOD SHA512' /etc/login.defs; mkdir -p /var/mail", NULL};
+    if (run_chroot_program(target_root, policy[0], policy) != 0) {
+        say("Account policy preparation failed.\n");
+        return 0;
     }
     if (run_chroot_program(target_root, "/usr/sbin/useradd", argv_useradd) != 0) {
         say("Admin user creation failed.\n");
@@ -5320,6 +5338,30 @@ static int start_install_log(const char *path, int saved[2]) {
     return ok;
 }
 
+static int start_diagnostic_console(void) {
+    char enabled[8];
+    if (!cmdline_value("kiki.diag", enabled, sizeof(enabled)) || kstrcmp(enabled, "1") != 0)
+        return 0;
+    long pid = ksys(SYS_fork, 0, 0, 0, 0, 0, 0);
+    if (pid != 0) return pid > 0;
+    if (ksys(SYS_setsid, 0, 0, 0, 0, 0, 0) >= 0) {
+        int fd = kopen_mode("/dev/tty2", O_RDWR, 0);
+        if (fd >= 0 && ksys(SYS_ioctl, fd, 0x540e /* TIOCSCTTY */, 0, 0, 0, 0) >= 0) {
+            for (int i = 0; i < 3; i++) ksys(SYS_dup2, fd, i, 0, 0, 0, 0);
+            if (fd > 2) ksys(SYS_close, fd, 0, 0, 0, 0, 0);
+            char *args[] = {"/bin/busybox", "sh", "-i", NULL};
+            char *env[] = {"PATH=/bin:/sbin:/usr/bin:/usr/sbin", "HOME=/root", "TERM=linux",
+                           "PS1=kiki-diag # ", NULL};
+            const char banner[] = "KIKI installer diagnostic console (root)\nCtrl+Alt+F1: installer\n";
+            ksys(SYS_write, 1, (long)banner, sizeof(banner) - 1, 0, 0, 0);
+            write_text_file_mode("/run/kiki/diagnostic-console", "tty2\n", 0600);
+            ksys(SYS_execve, (long)args[0], (long)args, (long)env, 0, 0, 0);
+        }
+    }
+    ksys(SYS_exit, 1, 0, 0, 0, 0, 0);
+    return 0;
+}
+
 static int try_graphical_installer(void) {
     char ui[16];
     if (!cmdline_value("kiki.ui", ui, sizeof(ui)) || kstrcmp(ui, "gui") != 0) {
@@ -5373,13 +5415,21 @@ static int try_graphical_installer(void) {
         say("Cannot mount local media for the graphical planner; falling back to the TUI.\n");
         return 0;
     }
+    if (file_exists("/sys/firmware/efi"))
+        mount_one("efivarfs", "/sys/firmware/efi/efivars", "efivarfs", MS_RDONLY, "");
+    remove_file("/run/kiki/installer-index-status");
+    char *probe[] = {"/usr/bin/python3", "-B", "/usr/lib/kiki-installer/ki2media.py",
+                     "inspect-installer-index", planner_media_root, NULL};
+    run_program("/usr/bin/python3", probe);
     char *argv[] = {"/usr/bin/cage", "--", "/usr/bin/kiki-installer-gtk", NULL};
+    char *diagnostic_argv[] = {"/usr/bin/cage", "-s", "--", "/usr/bin/kiki-installer-gtk", NULL};
+    int diagnostic = start_diagnostic_console();
     remove_file(GUI_INSTALL_REQUEST_PATH);
     remove_file(GUI_INSTALL_PROGRESS_PATH);
     remove_file(GUI_INSTALL_PROGRESS_TMP_PATH);
     remove_file(GUI_REBOOT_REQUEST_PATH);
     say("Starting GTK installer with the cage Wayland compositor.\n");
-    long gui_pid = spawn_graphical_program("/usr/bin/cage", argv);
+    long gui_pid = spawn_graphical_program("/usr/bin/cage", diagnostic ? diagnostic_argv : argv);
     if (gui_pid < 0) return 0;
 
     int status = 0;
@@ -5422,7 +5472,7 @@ static int try_graphical_installer(void) {
     } else {
         request_frontend = "gtk";
         run_guided_package_installer_with_request(0, 0, &request);
-        if (!gui_install_succeeded) {
+        if (!gui_install_succeeded && !gui_failure_reported) {
             write_gui_install_progress("failed", gui_install_last_percent, "설치 실패",
                                        "설치 중 오류가 발생했습니다. 복구 콘솔에서 /run/kiki/gui-install-backend.log를 확인하세요.");
         }
@@ -5470,10 +5520,19 @@ static int try_fullscreen_tui_installer(void) {
         say("Cannot mount local media for the TUI planner; falling back to the CLI.\n");
         return 0;
     }
+    char *verify_argv[] = {
+        "/usr/bin/python3", "-B", "/usr/lib/kiki-installer/ki2media.py",
+        "--media-root", planner_media_root,
+        "--public-key", "/etc/ki2/trust/installer-repo.ed25519.pub", NULL,
+    };
+    say("Checking the attached installation media...\n");
+    int trusted = run_program("/usr/bin/python3", verify_argv) == 0;
     char *argv[] = {
         "/usr/bin/kiki-installer-tui",
         "--fullscreen",
         "--ascii",
+        "--source-location", planner_media_root,
+        "--media-trust", trusted ? "verified" : "failed",
         "--plan",
         "/run/kiki/install-plan.yaml",
         NULL,
@@ -5483,7 +5542,8 @@ static int try_fullscreen_tui_installer(void) {
     remove_file(GUI_INSTALL_REQUEST_PATH);
     remove_file(GUI_INSTALL_PROGRESS_PATH);
     remove_file(GUI_REBOOT_REQUEST_PATH);
-    if (!write_text_file_mode("/run/kiki/tui-backend.ready", "ready\n", 0600)) return 0;
+    remove_file("/run/kiki/tui-backend.ready");
+    if (trusted && !write_text_file_mode("/run/kiki/tui-backend.ready", "ready\n", 0600)) return 0;
     long tui_pid = ksys(SYS_fork, 0, 0, 0, 0, 0, 0);
     if (tui_pid < 0) {
         remove_file("/run/kiki/tui-backend.ready");
@@ -5514,7 +5574,7 @@ static int try_fullscreen_tui_installer(void) {
                     run_guided_package_installer_with_request(0, 0, &request);
                 }
                 for (size_t i = 0; i < sizeof(request); i++) ((volatile char *)&request)[i] = 0;
-                if (!gui_install_succeeded)
+                if (!gui_install_succeeded && !gui_failure_reported)
                     write_gui_install_progress("failed", gui_install_last_percent, "Install failed", "See /run/kiki/tui-install.log");
                 if (!restore_install_console(saved_console))
                     say("Warning: could not fully restore installer console output.\n");
@@ -5593,6 +5653,16 @@ static int handoff_to_installed_system(void) {
 
 static void installer_cli_menu(void) {
     char choice[16];
+    char index_path[384];
+    if (kstrcmp(selected_ai_mode, "local") == 0 &&
+        find_package_index_path(index_path, sizeof(index_path)) &&
+        (!package_exists_in_index(index_path, "kiki-ai-console") ||
+         !package_exists_in_index(index_path, "kiki-kmscon") ||
+         !package_exists_in_index(index_path, "llama-cpp"))) {
+        copy_string(selected_ai_mode, sizeof(selected_ai_mode), "off");
+        selected_ai_endpoint[0] = selected_ai_model[0] = 0;
+        apply_ai_to_selected_packages();
+    }
     for (;;) {
         show_installer_dashboard();
         say("1) Language / keyboard / timezone\n");
@@ -6090,7 +6160,8 @@ def restore_installer_partition_runtime(root: Path, package: Path) -> None:
     link_installer_runtime_lib64(root)
 
 
-def add_installer_runtime(root: Path, packages_dir: Path, installer_gtk: Path | None = None) -> dict[str, Any]:
+def add_installer_runtime(root: Path, packages_dir: Path, installer_gtk: Path | None = None,
+                          installer_tui: Path | None = None) -> dict[str, Any]:
     runtime = {
         "schema": "ki2-installer-runtime-v1",
         "packages": {},
@@ -6114,7 +6185,7 @@ def add_installer_runtime(root: Path, packages_dir: Path, installer_gtk: Path | 
     e2fsprogs = latest_package(packages_dir, "e2fsprogs")
     util_linux = latest_package(packages_dir, "util-linux")
     ncurses = latest_package(packages_dir, "ncurses")
-    installer_tui = latest_package(packages_dir, "kiki-installer-tui")
+    installer_tui = installer_tui or latest_package(packages_dir, "kiki-installer-tui")
     if installer_gtk is None:
         try:
             installer_gtk = latest_package(packages_dir, "kiki-installer-gtk")
@@ -6479,6 +6550,7 @@ def build_initramfs(
     install_image: Path | None = None,
     packages_dir: Path | None = None,
     installer_gtk: Path | None = None,
+    installer_tui: Path | None = None,
     media_public_key: Path | None = None,
     installer_catalog: dict | None = None,
     installer_origin: dict | None = None,
@@ -6499,7 +6571,7 @@ def build_initramfs(
     if installer:
         if packages_dir is None or not packages_dir.exists():
             raise BootIsoError("installer mode needs built glibc, busybox, and e2fsprogs packages for the runtime")
-        installer_runtime = add_installer_runtime(root, packages_dir, installer_gtk)
+        installer_runtime = add_installer_runtime(root, packages_dir, installer_gtk, installer_tui)
         if installer_catalog is not None:
             catalog_path = root / 'etc/kiki/installer-media.ini'
             catalog_path.parent.mkdir(parents=True, exist_ok=True)
@@ -6604,6 +6676,12 @@ def grub_cfg(profile: str, arch: str, *, installer: bool = False, installed: boo
                     f'menuentry "KIKI OS full-screen TUI installer ({arch})" {{',
                     "    set gfxpayload=keep",
                     f"    linux /boot/vmlinuz-kiki console=tty0 {tui_args}",
+                    "    initrd /boot/initramfs-kiki.img",
+                    "}",
+                    "",
+                    f'menuentry "KIKI OS graphical installer with local root diagnostic console ({arch})" {{',
+                    "    set gfxpayload=keep",
+                    f"    linux /boot/vmlinuz-kiki console=tty0 {auto_args} kiki.diag=1",
                     "    initrd /boot/initramfs-kiki.img",
                     "}",
                     "",
@@ -7032,16 +7110,20 @@ def command_build(args: argparse.Namespace) -> None:
     output = (args.output or default_iso_output(repo_root, release_name, suffix, args.arch, build_info)).resolve()
     label = args.label or f"KIKI_{args.profile}_{suffix}_{args.arch}".replace("-", "_").upper()
     installer = args.mode == "installer"
-    installer_gtk = args.installer_gtk_package
-    if installer_gtk is not None or args.installer_gtk_sha256 is not None:
-        if not installer or args.initramfs is not None or installer_gtk is None or args.installer_gtk_sha256 is None:
-            raise BootIsoError("--installer-gtk-package and --installer-gtk-sha256 require a locally built installer initramfs")
-        installer_gtk = installer_gtk.resolve()
-        if not installer_gtk.is_file() or sha256_file(installer_gtk) != args.installer_gtk_sha256:
-            raise BootIsoError("installer-only GTK package SHA-256 mismatch")
+    def pinned_frontend(name: str, package: Path | None, digest: str | None) -> Path | None:
+        if package is None and digest is None:
+            return None
+        if not installer or args.initramfs is not None or package is None or digest is None:
+            raise BootIsoError(f"--installer-{name}-package and --installer-{name}-sha256 require a locally built installer initramfs")
+        package = package.resolve()
+        if not package.is_file() or sha256_file(package) != digest:
+            raise BootIsoError(f"installer-only {name.upper()} package SHA-256 mismatch")
         import ki2build
-        if ki2build.read_package_manifest(installer_gtk).get("name") != "kiki-installer-gtk":
-            raise BootIsoError("installer-only package must be kiki-installer-gtk")
+        if ki2build.read_package_manifest(package).get("name") != f"kiki-installer-{name}":
+            raise BootIsoError(f"installer-only package must be kiki-installer-{name}")
+        return package
+    installer_gtk = pinned_frontend("gtk", args.installer_gtk_package, args.installer_gtk_sha256)
+    installer_tui = pinned_frontend("tui", args.installer_tui_package, args.installer_tui_sha256)
     installer_catalog = None
     installer_origin = None
     netinstall_key = args.netinstall_public_key
@@ -7146,6 +7228,7 @@ def command_build(args: argparse.Namespace) -> None:
                 install_image=embed_install_image,
                 packages_dir=packages_dir if installer else None,
                 installer_gtk=installer_gtk,
+                installer_tui=installer_tui,
                 media_public_key=args.media_public_key,
                 installer_catalog=installer_catalog,
                 installer_origin=installer_origin,
@@ -7203,6 +7286,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--kernel", type=Path, default=None)
     parser.add_argument("--initramfs", type=Path, default=None)
     parser.add_argument("--installer-gtk-package", type=Path, help="verified KI2 used only in the installer initramfs")
+    parser.add_argument("--installer-tui-package", type=Path, help="verified TUI KI2 used only in the installer initramfs")
+    parser.add_argument("--installer-tui-sha256", help="expected SHA-256 of the installer-only TUI package")
     parser.add_argument("--installer-gtk-sha256", help="SHA-256 pinned by the source repository for the installer-only package")
     parser.add_argument("--netinstall-public-key", type=Path, help="enable official online KI2 installation with the pinned public key")
     parser.add_argument("--install-image", type=Path, default=None)

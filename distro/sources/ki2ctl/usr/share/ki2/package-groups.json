@@ -95,7 +95,7 @@
       }
     },
     {
-      "description_ko": "GNOME 50 · GNOME 기본 앱 · KIKI 관리자 · 한글 입력",
+      "description_ko": "GNOME 50 · GNOME 기본 앱 · KIKI 운영 콘솔 및 관리자 · 한글 입력",
       "id": "desktop-gnome",
       "name_en": "GNOME desktop",
       "name_ko": "GNOME 데스크톱",
@@ -104,7 +104,9 @@
           "gnome-control-center",
           "nautilus",
           "gnome-console",
-          "kiki-admin"
+          "kiki-admin",
+          "kiki-operations",
+          "kiki-operations-login"
         ],
         "mandatory": [
           "kiki-gnome-desktop"

@@ -2,6 +2,7 @@
 import argparse
 import fnmatch
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import re
@@ -139,9 +140,11 @@ def main():
             boot_origin[name] = origin[name]
         (state / 'verified-origin').write_text(''.join(f'{name}={value}\n' for name, value in boot_origin.items()))
         (state / 'resolved-packages').write_text(''.join(name + '\n' for name in selected))
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError, ki2media.MediaError, Ki2RepoError) as error:
+    except (OSError, ValueError, KeyError, http.client.HTTPException, subprocess.SubprocessError, ki2media.MediaError, Ki2RepoError) as error:
         shutil.rmtree(cache, ignore_errors=True)
         print(f'Online repository preparation failed: {error}', file=sys.stderr)
+        detail = ' '.join(str(error).split())[:240]
+        (state / 'netinstall-error').write_text(detail, encoding='utf-8')
         return 1
     return 0
 
