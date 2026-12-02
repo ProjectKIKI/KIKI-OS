@@ -724,14 +724,18 @@ int main(void) {
         if not gcc:
             self.skipTest("gcc is required")
         source = ki2bootiso.INIT_C
-        start = source.index("static int verify_install_media(")
-        end = source.index("\n}\n", start) + 3
+        start = source.index("static int prepare_install_packages(")
+        end = source.index("\n}\n", source.index("static int verify_install_media(", start)) + 3
         harness = r'''
 #include <stddef.h>
 #include <string.h>
 static int result = 0;
 static int called = 0;
 static void say(const char *s) { (void)s; }
+static int gui_install_last_percent = 16;
+static void write_gui_install_progress(const char *state, int percent, const char *stage, const char *detail) {
+    (void)state; (void)percent; (void)stage; (void)detail;
+}
 #define MAX_SELECTED_PACKAGES 96
 #define PACKAGE_NAME_LEN 64
 static int selected_package_count = 1;
