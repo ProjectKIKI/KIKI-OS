@@ -1,0 +1,27 @@
+[[recipe]]
+name = "binutils"
+version = "2.44"
+release = 1
+summary = "GNU assembler, linker and ELF utilities"
+license = "GPL-3.0-or-later"
+tier = "build"
+architectures = ["x86_64"]
+
+[recipe.source]
+type = "url"
+url = "https://gcc.gnu.org/pub/binutils/releases/binutils-2.44.tar.xz"
+sha256 = "ce2017e059d63e67ddb9240e9d4ec49c2893605035cd60e92ad53177f4377237"
+
+[recipe.dependencies]
+build = []
+runtime = ["glibc"]
+
+[recipe.build]
+system = "gnu"
+configure = ['cd "${KI2_BUILD_DIR}" && "${KI2_SOURCE_DIR}/configure" --prefix=/usr --libdir=/usr/lib64 --disable-nls --disable-gdb --disable-gdbserver --disable-gprofng --disable-werror --disable-debuginfod --without-zstd --with-included-zlib']
+compile = ['make -C "${KI2_BUILD_DIR}" -j "${KI2_JOBS}"']
+install = [
+  'make -C "${KI2_BUILD_DIR}" DESTDIR="${KI2_DESTDIR}" install',
+  'mv "${KI2_DESTDIR}/usr/bin/strings" "${KI2_DESTDIR}/usr/bin/gnu-strings"',
+  'rm -f "${KI2_DESTDIR}/usr/share/info/dir"',
+]

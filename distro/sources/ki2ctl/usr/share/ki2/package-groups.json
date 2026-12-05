@@ -316,7 +316,10 @@
       "packages": {
         "default": [],
         "mandatory": [
-          "make"
+          "make",
+          "gcc",
+          "binutils",
+          "linux-headers"
         ],
         "optional": []
       },

@@ -12,7 +12,7 @@ var catalogGroups = map[string]catalogGroup{
 "container-crio": {Packages: []string{"cri-o", "conmon", "crun", "kube-node-config"}, Enable: []string{"crio.service"}, Disable: []string{}, Requires: []string{}, DefaultTarget: ""},
 "kubernetes-node": {Packages: []string{"kubelet", "kubectl", "kubeadm", "kiki-kubeadm", "bridge-utils", "cni-plugins", "cri-tools", "conntrack-tools", "firewalld", "nftables", "iptables", "socat", "ethtool", "chrony"}, Enable: []string{"kubelet.service", "chronyd.service"}, Disable: []string{}, Requires: []string{"minimal"}, DefaultTarget: ""},
 "systemd-journal-extensions": {Packages: []string{"systemd-journal-gatewayd", "systemd-journal-transport"}, Enable: []string{}, Disable: []string{}, Requires: []string{"minimal"}, DefaultTarget: ""},
-"development": {Packages: []string{"make"}, Enable: []string{}, Disable: []string{}, Requires: []string{"minimal"}, DefaultTarget: ""},
+"development": {Packages: []string{"make", "gcc", "binutils", "linux-headers"}, Enable: []string{}, Disable: []string{}, Requires: []string{"minimal"}, DefaultTarget: ""},
 "xorg-runtime": {Packages: []string{"kiki-x11-runtime"}, Enable: []string{}, Disable: []string{}, Requires: []string{"minimal"}, DefaultTarget: ""},
 "security-audit": {Packages: []string{"openscap", "kiki-security-content"}, Enable: []string{}, Disable: []string{}, Requires: []string{"minimal"}, DefaultTarget: ""},
 "vm-common": {Packages: []string{"kiki-vm-tools"}, Enable: []string{}, Disable: []string{}, Requires: []string{"minimal"}, DefaultTarget: ""},

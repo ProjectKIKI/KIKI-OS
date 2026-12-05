@@ -1348,6 +1348,8 @@ def command_group_install(args: argparse.Namespace) -> None:
         return
     reasons = {name: [group_reason(args.name)] for name in resolved_package_names}
     execute_install_plan(args, plan, reasons_by_package=reasons)
+    if "development" in resolved_groups and args.root == Path("/"):
+        refresh_development_library_cache(args.root)
     record_group_install(
         args.root,
         args.name,
@@ -1722,6 +1724,27 @@ def run_hook_action(action: str, root: Path, dry_run: bool) -> bool:
         raise Ki2CtlError(f"hook failed: {action}: {exc}") from exc
     print(f"ran {action}")
     return True
+
+
+def refresh_development_library_cache(root: Path) -> None:
+    data = load_pending_hooks(root)
+    pending = [item for item in data.get("hooks", []) if isinstance(item, dict)
+               and item.get("action") == "ldconfig" and item.get("status") != "applied"]
+    if not pending:
+        return
+    try:
+        subprocess.run(["/sbin/ldconfig"], check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        for item in pending:
+            item.update(status="failed", last_error=str(exc))
+        save_pending_hooks(root, data)
+        raise Ki2CtlError(f"development: ldconfig failed: {exc}") from exc
+    applied_at = dt.datetime.now(UTC).isoformat()
+    for item in pending:
+        item.update(status="applied", applied_at=applied_at)
+        item.pop("last_error", None)
+    save_pending_hooks(root, data)
+    print("ran ldconfig")
 
 
 def command_hooks_apply(args: argparse.Namespace) -> None:

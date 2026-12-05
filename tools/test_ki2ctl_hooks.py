@@ -22,6 +22,22 @@ loader.exec_module(ctl)
 
 
 class HookTests(unittest.TestCase):
+    def test_development_cache_failure_retry_and_deduplication(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("mpfr", "mpc"):
+                ctl.record_pending_hooks(root, name, [f"/usr/lib64/lib{name}.so.1"])
+            ctl.record_pending_hooks(root, "other", ["/usr/share/info/example.info"])
+            with patch.object(ctl.subprocess, "run", side_effect=OSError("test failure")):
+                with self.assertRaises(ctl.Ki2CtlError):
+                    ctl.refresh_development_library_cache(root)
+            with patch.object(ctl.subprocess, "run") as run:
+                ctl.refresh_development_library_cache(root)
+                ctl.refresh_development_library_cache(root)
+                run.assert_called_once_with(["/sbin/ldconfig"], check=True)
+            hooks = ctl.load_pending_hooks(root)["hooks"]
+            self.assertEqual([h["status"] for h in hooks], ["applied", "applied", "pending"])
+
     def test_generated_info_index_is_not_owned_or_overwritten(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "root"
