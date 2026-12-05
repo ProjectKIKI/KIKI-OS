@@ -93,7 +93,7 @@ recipes:
 
   - name: kiki-ai-console
     version: "0.1.0"
-    release: 7
+    release: 8
     summary: Approval-gated AI console with optional Korean two-set input
     license: GPL-3.0-or-later
     tier: kiki
