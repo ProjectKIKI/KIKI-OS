@@ -249,7 +249,7 @@ func (c *console) makePlan(ctx context.Context, request string) (aiconsole.Plan,
 	fmt.Fprintln(c.out, "Inspecting the system and preparing a response...")
 	planContext, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	return c.planner.Plan(planContext, request, aiconsole.CollectInventory(planContext))
+	return c.planner.Plan(planContext, request, aiconsole.PlanningInventory(planContext))
 }
 
 func (c *console) handle(ctx context.Context, request string) error {

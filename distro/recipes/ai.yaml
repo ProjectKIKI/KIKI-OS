@@ -1,28 +1,28 @@
 recipes:
   - name: kiki-ops-model
-    version: "2.5-1.5B-Q4_K_M"
+    version: "3-8B-Q4_K_M"
     release: 1
-    summary: Korean-capable Qwen2.5 1.5B Instruct GGUF model for KIKI OS
+    summary: Korean-capable Qwen3 8B Instruct GGUF model for KIKI OS
     license: Apache-2.0
     tier: build
     architectures: [x86_64]
     source:
       type: url
-      url: https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/a615a81362316d7b9f5a7a9c4313adfdf9b54588/qwen2.5-1.5b-instruct-q4_k_m.gguf
-      file: qwen2.5-1.5b-instruct-q4_k_m.gguf
-      sha256: 6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e
+      url: https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q4_K_M.gguf
+      file: Qwen3-8B-Q4_K_M.gguf
+      sha256: d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785
       extra:
-        - url: https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/a615a81362316d7b9f5a7a9c4313adfdf9b54588/LICENSE
-          file: Qwen2.5-1.5B-Instruct-LICENSE
-          sha256: 832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e
+        - url: https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/LICENSE
+          file: Qwen3-8B-GGUF-LICENSE
+          sha256: 5de36594c10839788a8c589443a8ef9d8b8d17c65a1b5807206ae037fc36c6bd
     depends:
       build: []
       runtime: []
     build:
       system: copy
       install:
-        - install -Dm644 "${KI2_SOURCE_DIR}/qwen2.5-1.5b-instruct-q4_k_m.gguf" "${KI2_DESTDIR}/usr/share/kiki/models/kiki-ops.gguf"
-        - install -Dm644 "${KI2_SOURCE_DIR}/Qwen2.5-1.5B-Instruct-LICENSE" "${KI2_DESTDIR}/usr/share/licenses/kiki-ops-model/LICENSE"
+        - install -Dm644 "${KI2_SOURCE_DIR}/Qwen3-8B-Q4_K_M.gguf" "${KI2_DESTDIR}/var/lib/kiki/models/kiki-ops.gguf"
+        - install -Dm644 "${KI2_SOURCE_DIR}/Qwen3-8B-GGUF-LICENSE" "${KI2_DESTDIR}/usr/share/licenses/kiki-ops-model/LICENSE"
 
   - name: libstdcxx
     version: "11.5.0"
@@ -60,7 +60,7 @@ recipes:
 
   - name: llama-cpp
     version: "b10516"
-    release: 2
+    release: 3
     summary: CPU-first local GGUF inference server for KIKI OS
     license: MIT
     tier: runtime
@@ -71,8 +71,8 @@ recipes:
       file: llama.cpp-b10516.tar.gz
       sha256: bd13fa381488aa59ae4081aca24d368a956ad6e393c54931510a94d240590e33
     depends:
-      build: [libstdcxx, kiki-ops-model]
-      runtime: [glibc]
+      build: [libstdcxx]
+      runtime: [glibc, libstdcxx, libgcc, kiki-ops-model]
     build:
       system: cmake
       sysroot_exclude: [glibc]
@@ -82,10 +82,7 @@ recipes:
         - cmake --build "${KI2_BUILD_DIR}/llama" --target llama-server -j "${KI2_JOBS}"
       install:
         - install -Dm755 "${KI2_BUILD_DIR}/llama/bin/llama-server" "${KI2_DESTDIR}/usr/bin/llama-server"
-        - install -Dm755 "${KI2_SYSROOT}/usr/lib/libstdc++.so.6.0.29" "${KI2_DESTDIR}/usr/lib/libstdc++.so.6.0.29"
-        - ln -s libstdc++.so.6.0.29 "${KI2_DESTDIR}/usr/lib/libstdc++.so.6"
-        - install -Dm640 "${KI2_SYSROOT}/usr/share/kiki/models/kiki-ops.gguf" "${KI2_DESTDIR}/var/lib/kiki/models/kiki-ops.gguf"
-        - install -Dm644 "${KI2_SYSROOT}/usr/share/licenses/kiki-ops-model/LICENSE" "${KI2_DESTDIR}/usr/share/licenses/kiki-ops-model/LICENSE"
+        - install -Dm644 "${KI2_SOURCE_DIR}/LICENSE" "${KI2_DESTDIR}/usr/share/licenses/llama-cpp/LICENSE"
       env:
         CFLAGS: "-O2 -pipe -fstack-protector-strong -D_FORTIFY_SOURCE=2"
         CXXFLAGS: "-O2 -pipe -fstack-protector-strong -D_FORTIFY_SOURCE=2"
@@ -93,7 +90,7 @@ recipes:
 
   - name: kiki-ai-console
     version: "0.1.0"
-    release: 8
+    release: 9
     summary: Approval-gated AI console with optional Korean two-set input
     license: GPL-3.0-or-later
     tier: kiki

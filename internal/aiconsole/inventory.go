@@ -16,6 +16,16 @@ type inventoryCommand struct {
 }
 
 func CollectInventory(ctx context.Context) string {
+	return collectInventory(ctx, false)
+}
+
+// PlanningInventory keeps identifiers needed for planning while omitting
+// verbose kernel, interface and pseudo-filesystem metadata from model input.
+func PlanningInventory(ctx context.Context) string {
+	return collectInventory(ctx, true)
+}
+
+func collectInventory(ctx context.Context, compact bool) string {
 	commands := []inventoryCommand{
 		{Name: "Kernel", Argv: []string{"uname", "-a"}},
 		{Name: "Network links", Argv: []string{"ip", "-j", "link"}},
@@ -26,6 +36,15 @@ func CollectInventory(ctx context.Context) string {
 		{Name: "Failed services", Argv: []string{"systemctl", "--failed", "--no-legend", "--plain"}},
 	}
 	var output strings.Builder
+	if compact {
+		commands = []inventoryCommand{
+			{"Kernel", []string{"uname", "-srmo"}},
+			{"Addresses and links", []string{"ip", "-brief", "address"}},
+			{"Routes", []string{"ip", "route"}},
+			{"Block devices", []string{"lsblk", "-rn", "-o", "PATH,SIZE,TYPE,FSTYPE,UUID,MOUNTPOINT"}},
+			{"Failed services", []string{"systemctl", "--failed", "--no-legend", "--plain"}},
+		}
+	}
 	for _, item := range commands {
 		commandContext, cancel := context.WithTimeout(ctx, 3*time.Second)
 		command := exec.CommandContext(commandContext, item.Argv[0], item.Argv[1:]...)
@@ -47,7 +66,15 @@ func CollectInventory(ctx context.Context) string {
 	}
 	if data, err := os.ReadFile("/proc/meminfo"); err == nil {
 		output.WriteString("[Memory]\n")
-		output.WriteString(truncate(string(data), 4096))
+		if compact {
+			for _, line := range strings.Split(string(data), "\n") {
+				if strings.HasPrefix(line, "MemTotal:") || strings.HasPrefix(line, "MemAvailable:") {
+					fmt.Fprintln(&output, line)
+				}
+			}
+		} else {
+			output.WriteString(truncate(string(data), 4096))
+		}
 	}
 	return truncate(output.String(), 128<<10)
 }
