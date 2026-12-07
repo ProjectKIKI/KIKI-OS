@@ -273,6 +273,7 @@ recipes:
       runtime: [glibc]
     build:
       system: upstream-binary
+      skip_sysroot: true
       commands:
         - install -Dm755 "${KI2_SOURCE_DIR}/conmon.amd64" "${KI2_DESTDIR}/usr/bin/conmon"
 
@@ -293,6 +294,7 @@ recipes:
       runtime: [glibc, libseccomp]
     build:
       system: upstream-binary
+      skip_sysroot: true
       commands:
         - install -Dm755 "${KI2_SOURCE_DIR}/crun-1.23.1-linux-amd64" "${KI2_DESTDIR}/usr/bin/crun"
 
@@ -313,12 +315,13 @@ recipes:
       runtime: [glibc, libseccomp]
     build:
       system: upstream-binary
+      skip_sysroot: true
       commands:
         - install -Dm755 "${KI2_SOURCE_DIR}/runc.amd64" "${KI2_DESTDIR}/usr/bin/runc"
 
   - name: containerd
     version: "2.1.0"
-    release: 3
+    release: 4
     summary: Optional containerd runtime package
     license: Apache-2.0
     tier: kubernetes
@@ -333,6 +336,7 @@ recipes:
       runtime: [glibc, runc, systemd]
     build:
       system: upstream-binary
+      skip_sysroot: true
       commands:
         - install -Dm755 "${KI2_SOURCE_DIR}/containerd" "${KI2_DESTDIR}/usr/bin/containerd"
         - install -Dm755 "${KI2_SOURCE_DIR}/ctr" "${KI2_DESTDIR}/usr/bin/ctr"
@@ -348,6 +352,11 @@ recipes:
             after: [network-online.target]
             wants: [network-online.target]
         files:
+          - path: /usr/lib/systemd/system/containerd.service.d/10-runtime.conf
+            lines:
+              - "[Service]"
+              - "Delegate=yes"
+              - "KillMode=process"
           - path: /etc/containerd/config.toml
             lines:
               - "# KIKI Stage 2 containerd config."
@@ -374,6 +383,7 @@ recipes:
       runtime: [conmon, crun, glibc, libseccomp, systemd]
     build:
       system: upstream-binary
+      skip_sysroot: true
       commands:
         - install -Dm755 "${KI2_SOURCE_DIR}/bin/crio" "${KI2_DESTDIR}/usr/bin/crio"
         - install -Dm755 "${KI2_SOURCE_DIR}/bin/pinns" "${KI2_DESTDIR}/usr/bin/pinns"
@@ -400,7 +410,7 @@ recipes:
 
   - name: cni-plugins
     version: "1.7.0"
-    release: 2
+    release: 4
     summary: CNI plugin binaries for Kubernetes networking
     license: Apache-2.0
     tier: kubernetes
@@ -415,12 +425,14 @@ recipes:
       runtime: [glibc, iproute2]
     build:
       system: upstream-binary
+      skip_sysroot: true
       commands:
         - install -Dm755 "${KI2_SOURCE_DIR}/bridge" "${KI2_DESTDIR}/opt/cni/bin/bridge"
         - install -Dm755 "${KI2_SOURCE_DIR}/host-local" "${KI2_DESTDIR}/opt/cni/bin/host-local"
         - install -Dm755 "${KI2_SOURCE_DIR}/loopback" "${KI2_DESTDIR}/opt/cni/bin/loopback"
-        - mkdir -p "${KI2_DESTDIR}/etc/cni/net.d"
-        - printf '%s\n' 'Drop the cluster CNI configuration in this directory after kubeadm init or join.' > "${KI2_DESTDIR}/etc/cni/net.d/README"
+        - install -Dm755 "${KI2_SOURCE_DIR}/portmap" "${KI2_DESTDIR}/opt/cni/bin/portmap"
+        - mkdir -p "${KI2_DESTDIR}/etc/cni/net.d" "${KI2_DESTDIR}/usr/share/doc/cni-plugins"
+        - printf '%s\n' 'Drop the cluster CNI configuration in /etc/cni/net.d after kubeadm init or join.' > "${KI2_DESTDIR}/usr/share/doc/cni-plugins/README"
 
   - name: cri-tools
     version: "1.36.0"
@@ -443,13 +455,14 @@ recipes:
       runtime: [glibc]
     build:
       system: upstream-binary
+      skip_sysroot: true
       commands:
         - install -Dm755 "${KI2_SOURCE_DIR}/crictl" "${KI2_DESTDIR}/usr/bin/crictl"
         - install -Dm755 "${KI2_SOURCE_DIR}/critest" "${KI2_DESTDIR}/usr/bin/critest"
 
   - name: kubelet
     version: "1.36.1"
-    release: 3
+    release: 4
     summary: Kubernetes node agent
     license: Apache-2.0
     tier: kubernetes
@@ -464,18 +477,25 @@ recipes:
       runtime: [glibc, systemd, cni-plugins, cri-tools, conntrack-tools, e2fsprogs, iproute2, iptables, socat]
     build:
       system: upstream-binary
+      skip_sysroot: true
       commands:
         - install -Dm755 "${KI2_SOURCE_DIR}/kubelet" "${KI2_DESTDIR}/usr/bin/kubelet"
       stub:
         services:
           - name: kubelet.service
             description: Kubernetes kubelet
-            exec_start: /usr/bin/kubelet $KUBELET_KUBEADM_ARGS $KUBELET_EXTRA_ARGS
+            exec_start: /usr/bin/kubelet --bootstrap-kubeconfig=/etc/kubernetes/bootstrap-kubelet.conf --kubeconfig=/etc/kubernetes/kubelet.conf --config=/var/lib/kubelet/config.yaml $KUBELET_KUBEADM_ARGS $KUBELET_EXTRA_ARGS
             environment_files:
               - "-/var/lib/kubelet/kubeadm-flags.env"
               - "-/etc/sysconfig/kubelet"
             after: [network-online.target, crio.service, containerd.service]
             wants: [network-online.target]
+        files:
+          - path: /usr/lib/systemd/system/kubelet.service.d/10-restart.conf
+            lines:
+              - "[Service]"
+              - "Restart=always"
+              - "RestartSec=3"
 
   - name: kubeadm
     version: "1.36.1"
@@ -494,6 +514,7 @@ recipes:
       runtime: [ca-certificates, cri-tools, kubelet, kubectl]
     build:
       system: upstream-binary
+      skip_sysroot: true
       commands:
         - install -Dm755 "${KI2_SOURCE_DIR}/kubeadm" "${KI2_DESTDIR}/usr/bin/kubeadm"
 
@@ -514,6 +535,7 @@ recipes:
       runtime: [ca-certificates, glibc]
     build:
       system: upstream-binary
+      skip_sysroot: true
       commands:
         - install -Dm755 "${KI2_SOURCE_DIR}/kubectl" "${KI2_DESTDIR}/usr/bin/kubectl"
 
@@ -1003,7 +1025,7 @@ recipes:
 
   - name: kube-node-config
     version: "0.1.0"
-    release: 3
+    release: 4
     summary: KIKI CRI-O defaults for kubelet, sysctl, and CNI bootstrap
     license: GPL-3.0-or-later
     tier: kiki
@@ -1016,10 +1038,11 @@ recipes:
       runtime: [cri-o, kubelet, nftables, systemd]
     build:
       system: copy
+      skip_sysroot: true
 
   - name: kube-node-config-containerd
     version: "0.1.0"
-    release: 2
+    release: 3
     summary: KIKI containerd defaults for kubelet, crictl, sysctl, and CNI bootstrap
     license: GPL-3.0-or-later
     tier: kiki
@@ -1032,10 +1055,11 @@ recipes:
       runtime: [containerd, kubelet, nftables, systemd]
     build:
       system: copy
+      skip_sysroot: true
 
   - name: kiki-kubeadm
     version: "0.1.0"
-    release: 1
+    release: 2
     summary: KIKI kubeadm render/init/join executor
     license: GPL-3.0-or-later
     tier: kiki
@@ -1048,3 +1072,4 @@ recipes:
       runtime: [python, kubeadm]
     build:
       system: copy
+      skip_sysroot: true

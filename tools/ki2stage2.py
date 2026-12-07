@@ -199,7 +199,7 @@ PAYLOAD_REQUIREMENTS: dict[str, PayloadRequirement] = {
     ),
     "conmon": PayloadRequirement(paths=("/usr/bin/conmon",)),
     "crun": PayloadRequirement(paths=("/usr/bin/crun",)),
-    "cni-plugins": PayloadRequirement(paths=("/opt/cni/bin/bridge", "/opt/cni/bin/host-local", "/opt/cni/bin/loopback", "/etc/cni/net.d/README")),
+    "cni-plugins": PayloadRequirement(paths=("/opt/cni/bin/bridge", "/opt/cni/bin/host-local", "/opt/cni/bin/loopback", "/usr/share/doc/cni-plugins/README")),
     "cri-tools": PayloadRequirement(paths=("/usr/bin/crictl", "/usr/bin/critest")),
     "kubelet": PayloadRequirement(
         paths=("/usr/bin/kubelet", "/usr/lib/systemd/system/kubelet.service"),
@@ -219,7 +219,7 @@ PAYLOAD_REQUIREMENTS: dict[str, PayloadRequirement] = {
             "/etc/systemd/system/kubelet.service.d/10-kiki.conf",
             "/etc/modules-load.d/kiki-kubernetes.conf",
             "/etc/sysctl.d/90-kiki-kubernetes.conf",
-            "/etc/cni/net.d/README",
+            "/usr/share/doc/kube-node-config/CNI",
             *KUBEADM_TEMPLATES,
         ),
         contains={
@@ -237,7 +237,7 @@ PAYLOAD_REQUIREMENTS: dict[str, PayloadRequirement] = {
             "/etc/systemd/system/kubelet.service.d/10-kiki.conf",
             "/etc/modules-load.d/kiki-kubernetes.conf",
             "/etc/sysctl.d/90-kiki-kubernetes.conf",
-            "/etc/cni/net.d/README",
+            "/usr/share/doc/kube-node-config-containerd/CNI",
             *KUBEADM_TEMPLATES,
         ),
         contains={

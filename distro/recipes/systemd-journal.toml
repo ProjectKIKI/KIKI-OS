@@ -34,7 +34,7 @@ LDFLAGS = "--sysroot=${KI2_SYSROOT} -B${KI2_SYSROOT}/usr/lib64/ -B${KI2_SYSROOT}
 [[recipe]]
 name = "systemd-journal-transport"
 version = "255.7"
-release = 1
+release = 2
 summary = "Opt-in systemd journal remote receiver and uploader"
 license = "LGPL-2.1-or-later"
 tier = "server"
@@ -60,11 +60,8 @@ compile = [
 ]
 install = [
   'install -Dm755 "${KI2_BUILD_DIR}/meson/systemd-journal-remote" "${KI2_DESTDIR}/usr/lib/systemd/systemd-journal-remote"',
-  'install -Dm755 "${KI2_BUILD_DIR}/meson/systemd-journal-upload" "${KI2_DESTDIR}/usr/lib/systemd/systemd-journal-upload"',
   'chrpath -d "${KI2_DESTDIR}/usr/lib/systemd/systemd-journal-remote"',
-  'chrpath -d "${KI2_DESTDIR}/usr/lib/systemd/systemd-journal-upload"',
   'install -Dm644 "${KI2_BUILD_DIR}/meson/units/systemd-journal-remote.service" "${KI2_DESTDIR}/usr/lib/systemd/system/systemd-journal-remote.service"',
-  'install -Dm644 "${KI2_BUILD_DIR}/meson/units/systemd-journal-upload.service" "${KI2_DESTDIR}/usr/lib/systemd/system/systemd-journal-upload.service"',
   'install -Dm644 "${KI2_SOURCE_DIR}/units/systemd-journal-remote.socket" "${KI2_DESTDIR}/usr/lib/systemd/system/systemd-journal-remote.socket"',
   'sed -i "s/ListenStream=19532/ListenStream=127.0.0.1:19532/" "${KI2_DESTDIR}/usr/lib/systemd/system/systemd-journal-remote.socket"',
   'install -Dm644 "${KI2_BUILD_DIR}/meson/src/journal-remote/journal-remote.conf" "${KI2_DESTDIR}/usr/lib/systemd/journal-remote.conf"',

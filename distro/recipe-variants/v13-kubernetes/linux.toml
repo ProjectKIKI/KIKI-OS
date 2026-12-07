@@ -1,0 +1,32 @@
+[[recipe]]
+name = "linux"
+version = "6.12.118"
+release = 6
+summary = "KIKI v1.3 Kubernetes two-node candidate kernel"
+license = "GPL-2.0-only"
+tier = "kernel"
+architectures = ["x86_64"]
+[recipe.source]
+type = "url"
+url = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.118.tar.xz"
+sha256 = "08308460320e852ac0745b2be3c7ae1cd81bdad713506ed7d817ba1ec9e1a5a5"
+[recipe.dependencies]
+build = []
+runtime = []
+[recipe.build]
+system = "kernel"
+skip_sysroot = true
+inputs = ["distro/kernel/v13-kubernetes.config"]
+prepare = [
+  'mkdir -p "${KI2_BUILD_DIR}/kernel"',
+  'cp "${KI2_REPO_ROOT}/distro/kernel/v13-kubernetes.config" "${KI2_BUILD_DIR}/kernel/.config"',
+  'env -u PKG_CONFIG_SYSROOT_DIR -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_PATH make -C "${KI2_SOURCE_DIR}" O="${KI2_BUILD_DIR}/kernel" olddefconfig',
+  'for feature in NFT_NUMGEN NETFILTER_XT_MATCH_COMMENT IP_NF_TARGET_REDIRECT VXLAN BRIDGE_NETFILTER; do grep -qx "CONFIG_$feature=y" "${KI2_BUILD_DIR}/kernel/.config" || exit 1; done',
+]
+compile = ['env -u PKG_CONFIG_SYSROOT_DIR -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_PATH make -C "${KI2_SOURCE_DIR}" O="${KI2_BUILD_DIR}/kernel" -j${KI2_JOBS} bzImage modules']
+install = [
+  'install -Dm644 "${KI2_BUILD_DIR}/kernel/arch/x86/boot/bzImage" "${KI2_DESTDIR}/boot/vmlinuz-kiki"',
+  'release=$(cat "${KI2_BUILD_DIR}/kernel/include/config/kernel.release") && install -m644 "${KI2_BUILD_DIR}/kernel/.config" "${KI2_DESTDIR}/boot/config-$release" && install -m644 "${KI2_BUILD_DIR}/kernel/System.map" "${KI2_DESTDIR}/boot/System.map-$release"',
+  'env -u PKG_CONFIG_SYSROOT_DIR -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_PATH make -C "${KI2_SOURCE_DIR}" O="${KI2_BUILD_DIR}/kernel" INSTALL_MOD_PATH="${KI2_DESTDIR}" INSTALL_MOD_STRIP=1 modules_install',
+  'find "${KI2_DESTDIR}/lib/modules" -type l \( -name build -o -name source \) -delete',
+]

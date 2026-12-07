@@ -24,12 +24,14 @@ def same_file(left, right):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--base-rootfs", type=Path, required=True)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--base-rootfs", type=Path)
+    mode.add_argument("--private-runtime", action="store_true")
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
-    base = args.base_rootfs.resolve(strict=True)
+    base = args.base_rootfs.resolve(strict=True) if args.base_rootfs else None
     out = args.output.resolve()
-    if not (base / "usr/share/kiki-installer-gtk/runtime-manifest.json").is_file():
+    if base and not (base / "usr/share/kiki-installer-gtk/runtime-manifest.json").is_file():
         raise ValueError("requires the existing KIKI graphics bootstrap rootfs")
     out.mkdir(parents=True, exist_ok=False)
     repo = Path(__file__).resolve().parents[1]
@@ -54,7 +56,7 @@ def main():
     for path in Path("/usr/share/terminfo/x").glob("xterm*"):
         # Terminal descriptions are data, not an ELF ABI. Keep the native
         # ncurses package's descriptions instead of replacing them with RPM data.
-        if not (base / path.relative_to("/")).exists():
+        if base and not (base / path.relative_to("/")).exists():
             graphics.copy_path(path, out)
     # Preserve intermediate SONAME links (e.g. libXaw.so.7 -> libXaw7.so.7).
     for link in list(out.rglob("*")):
@@ -75,11 +77,30 @@ def main():
     for name in ["Xorg", "kiki-startx", "kiki-x11-check"]:
         (out / "usr/bin" / name).chmod(0o755)
     graphics.relativize_runtime_links(out)
+    if args.private_runtime:
+        private = out / "usr/lib/kiki-x11"
+        private.mkdir(parents=True)
+        (out / "lib64").rename(private / "lib")
+        (private / "bin").mkdir()
+        for binary in [*(out / "usr/bin" / n for n in BINARIES), out / "usr/libexec/Xorg"]:
+            binary.rename(private / "bin" / binary.name)
+            binary.write_text("#!/bin/sh\nexec /lib64/ld-linux-x86-64.so.2 --library-path "
+                              f'/usr/lib/kiki-x11/lib /usr/lib/kiki-x11/bin/{binary.name} "$@"\n')
+            binary.chmod(0o755)
+        licenses = out / "usr/share/licenses"
+        licenses.rename(private / "licenses")
+        for executable in (out / "usr/bin").iterdir():
+            if executable.name.startswith("kiki-") or executable.name == "Xorg":
+                executable.write_bytes(executable.read_bytes().replace(b"\r\n", b"\n"))
     shared = []
     for path in sorted(out.rglob("*")):
         if path.is_dir() and not path.is_symlink():
             continue
         relative = path.relative_to(out)
+        if base is None:
+            if not path.is_symlink():
+                path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o6000)
+            continue
         existing = base / relative
         if existing.exists() or existing.is_symlink():
             if not same_file(path, existing):
@@ -93,7 +114,8 @@ def main():
                                         *packages], text=True).splitlines()
     manifest = {
         "schema": "kiki-x11-bootstrap-v1", "bootstrap": "Rocky-9-host-abi",
-        "base_graphics_sha256": digest(base / "usr/share/kiki-installer-gtk/runtime-manifest.json"),
+        "base_graphics_sha256": digest(base / "usr/share/kiki-installer-gtk/runtime-manifest.json") if base else None,
+        "private_runtime": args.private_runtime,
         "host_packages": versions, "shared_base_files": shared,
         "files": {str(f.relative_to(out)): digest(f) for f in out.rglob("*") if f.is_file() and not f.is_symlink()},
         "limitations": ["No desktop or display manager", "No Xwayland", "No setuid wrapper", "Opt-in local TTY session"],

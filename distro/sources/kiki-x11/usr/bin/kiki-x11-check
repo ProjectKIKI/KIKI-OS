@@ -14,7 +14,8 @@ def sha(path):
 
 try:
     data = json.loads(Path("/usr/share/kiki-x11/runtime-manifest.json").read_text())
-    if sha(Path("/usr/share/kiki-installer-gtk/runtime-manifest.json")) != data["base_graphics_sha256"]:
+    private = data.get("private_runtime", False)
+    if not private and sha(Path("/usr/share/kiki-installer-gtk/runtime-manifest.json")) != data["base_graphics_sha256"]:
         raise ValueError("graphics runtime version differs; rebuild X11 for this base")
     for item in data["shared_base_files"]:
         relative = Path(item["path"])
@@ -30,7 +31,11 @@ try:
         if not valid:
             raise ValueError("shared ABI mismatch: " + str(relative))
     for binary in ["/usr/libexec/Xorg", "/usr/bin/Xvfb", "/usr/bin/xterm"]:
-        result = subprocess.run(["/lib64/ld-linux-x86-64.so.2", "--list", binary],
+        loader = ["/lib64/ld-linux-x86-64.so.2"]
+        if private:
+            loader += ["--library-path", "/usr/lib/kiki-x11/lib"]
+            binary = "/usr/lib/kiki-x11/bin/" + Path(binary).name
+        result = subprocess.run([*loader, "--list", binary],
                                 capture_output=True, text=True)
         if result.returncode or "not found" in result.stdout + result.stderr:
             raise ValueError("ELF dependency resolution failed: " + binary)

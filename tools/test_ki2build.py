@@ -52,13 +52,14 @@ class Ki2BuildTests(unittest.TestCase):
             self.assertEqual(marker.read_text(), "preserve me")
 
     @unittest.skipUnless(sys.platform == "linux", "requires POSIX mode bits")
-    def test_private_kmscon_binary_keeps_executable_mode(self):
+    def test_private_kmscon_and_cni_plugins_keep_executable_mode(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "kmscon"
             binary.write_bytes(b"fixture")
             for original, expected in ((0o755, 0o755), (0o644, 0o644)):
                 binary.chmod(original)
-                self.assertEqual(ki2build.package_entry_mode("usr/lib/kiki-kmscon/kmscon", binary), expected)
+                for name in ("usr/lib/kiki-kmscon/kmscon", "opt/cni/bin/bridge", "opt/cni/bin/loopback"):
+                    self.assertEqual(ki2build.package_entry_mode(name, binary), expected)
 
     @unittest.skipUnless(sys.platform == "linux", "requires POSIX mode bits")
     def test_polkit_modes_do_not_grant_implicit_privileges(self):

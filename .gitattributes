@@ -33,3 +33,5 @@ releases/ki2/stage3-v3-20260929-podman/repo/*.json text eol=lf
 tools/gnome_native/** text eol=lf
 distro/manifests/** text eol=lf
 distro/recipes/native-runtime.json text eol=lf
+distro/sources/kiki-kubeadm/usr/bin/kiki-kubeadm text eol=lf
+distro/kernel/v13-kubernetes.config text eol=lf

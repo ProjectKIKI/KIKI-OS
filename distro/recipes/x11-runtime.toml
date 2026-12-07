@@ -1,18 +1,22 @@
 [[recipe]]
 name = "kiki-x11-runtime"
 version = "0.1.0"
-release = 1
+release = 2
 summary = "Opt-in Xorg, Xvfb and minimal X11 terminal session (host ABI bootstrap)"
 license = "MIT AND X11 AND BSD-3-Clause AND LGPL-2.1-or-later"
 tier = "desktop"
 architectures = ["x86_64"]
 [recipe.source]
 type = "local"
-path = "build/ki2/host-x11/rootfs"
-inputs = ["tools/ki2x11.py", "distro/sources/kiki-x11"]
+path = "distro/sources/kiki-x11"
+inputs = ["tools/ki2x11.py", "tools/ki2graphics.py"]
 [recipe.dependencies]
 build = []
-runtime = ["glibc", "kiki-installer-gtk", "util-linux", "coreutils", "bash", "python"]
+runtime = ["glibc", "xkeyboard-config", "ncurses", "util-linux", "coreutils", "bash", "python"]
 [recipe.build]
 system = "copy"
 skip_sysroot = true
+install = [
+  'python3 "${KI2_REPO_ROOT}/tools/ki2x11.py" --private-runtime --output "${KI2_BUILD_DIR}/payload"',
+  'cp -a "${KI2_BUILD_DIR}/payload/." "${KI2_DESTDIR}/"',
+]

@@ -1,0 +1,1 @@
+Drop the cluster CNI configuration in /etc/cni/net.d after kubeadm init or join.

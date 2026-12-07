@@ -1724,6 +1724,8 @@ def package_entry_mode(rel: str, path: Path) -> int:
     if rel == "usr/lib/kiki-kmscon/kmscon":
         # kmscon is launched by the tty1 wrapper from its private runtime path.
         return 0o755 if mode & 0o111 else 0o644
+    if Path(rel).parent == Path("opt/cni/bin"):
+        return 0o755 if mode & 0o111 else 0o644
     if rel.startswith(("bin/", "sbin/", "usr/bin/", "usr/sbin/", "usr/local/bin/")):
         return 0o755
     if rel.startswith(("usr/libexec/", "libexec/", "usr/lib/systemd/", "lib/systemd/")) and mode & 0o111:

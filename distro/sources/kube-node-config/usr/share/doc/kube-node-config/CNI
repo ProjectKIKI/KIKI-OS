@@ -1,0 +1,2 @@
+KIKI installs CNI plugin binaries under /opt/cni/bin.
+Drop the cluster CNI configuration in /etc/cni/net.d after kubeadm init/join.
