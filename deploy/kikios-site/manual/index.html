@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="KIKI OS v1.3 LTS 한국어 매뉴얼. GNOME·Minimal 설치, KI2, 운영, 오프라인 업데이트와 복구.">
+  <link rel="canonical" href="https://www.kikios.kr/manual/">
+  <title>KIKI OS v1.3 LTS 매뉴얼</title>
+  <style>
+    :root { color-scheme: light; --navy: #071b43; --muted: #40506b; --link: #184379; --line: #dde4ee; --yellow: #ffca16; --paper: #f4f7fb; }
+    *, *::before, *::after { box-sizing: border-box; }
+    html { font-family: system-ui, "Malgun Gothic", sans-serif; line-height: 1.7; color: var(--navy); background: white; }
+    body { margin: 0; }
+    a { color: var(--link); text-underline-offset: .2em; }
+    a:focus-visible { outline: 2px solid var(--link); outline-offset: 4px; }
+    .wrap { width: min(70rem, calc(100% - 2rem)); margin-inline: auto; }
+    header { border-bottom: 1px solid var(--line); }
+    header .wrap { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; padding-block: .9rem; }
+    .brand { color: var(--navy); font-weight: 800; text-decoration: none; }
+    .head-links { display: flex; flex-wrap: wrap; gap: .35rem 1.15rem; }
+    .intro { padding: clamp(1.15rem, 4vw, 2rem); background: var(--navy); color: white; border-radius: .8rem; margin-block: 1.5rem; }
+    .intro p { color: #e2eaf7; margin-bottom: 0; }
+    h1, h2, h3 { line-height: 1.25; word-break: keep-all; }
+    h1 { margin: 0; font-size: clamp(1.75rem, 5vw, 2.6rem); }
+    h2 { margin: 0 0 .65rem; font-size: 1.5rem; }
+    h3 { font-size: 1.1rem; margin: 1.2rem 0 .4rem; }
+    p { color: var(--muted); margin: .45rem 0 .75rem; }
+    .layout { display: grid; grid-template-columns: 11.75rem minmax(0, 1fr); align-items: start; gap: 2rem; }
+    .toc { position: sticky; top: 1rem; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: .65rem; }
+    .toc ul { margin: .45rem 0 0; padding: 0; list-style: none; }
+    .toc li + li { margin-top: .35rem; }
+    section { scroll-margin-top: 1rem; padding: 1rem 0 1.45rem; border-bottom: 1px solid var(--line); }
+    ul, ol { padding-left: 1.4rem; }
+    li + li { margin-top: .25rem; }
+    code { overflow-wrap: anywhere; }
+    pre { margin: .6rem 0 1rem; padding: .8rem; overflow-x: auto; border: 1px solid var(--line); background: var(--paper); border-radius: .45rem; }
+    pre code { overflow-wrap: normal; }
+    .note { border-left: .25rem solid var(--yellow); background: #fff9e4; padding: .65rem .9rem; }
+    .editions { margin: .75rem 0; padding: 0; list-style: none; }
+    .editions li { padding: .55rem .75rem; background: var(--paper); border-radius: .45rem; }
+    footer { margin: 1.5rem 0; color: var(--muted); font-size: .9rem; }
+    @media (max-width: 720px) {
+      .layout { grid-template-columns: 1fr; gap: 1rem; }
+      .toc { position: static; }
+      .toc ul { display: flex; flex-wrap: wrap; gap: .35rem .85rem; }
+      .toc li + li { margin: 0; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <a class="brand" href="/">KIKI OS</a>
+      <nav class="head-links" aria-label="공식 링크">
+        <a href="/#download">다운로드</a>
+        <a href="https://repo.kikios.kr/">KI2 저장소</a>
+        <a href="/#roadmap">로드맵</a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="intro">
+      <h1>KIKI OS v1.3 LTS 매뉴얼</h1>
+      <p>설치, 기본 운영, 패키지 관리, 오프라인 업데이트와 복구를 안내합니다.</p>
+    </div>
+    <div class="layout">
+      <nav class="toc" aria-label="매뉴얼 목차">
+        <strong>이 페이지에서</strong>
+        <ul>
+          <li><a href="#install">설치와 첫 로그인</a></li>
+          <li><a href="#operations">시스템 운영</a></li>
+          <li><a href="#ki2">KI2 패키지 관리</a></li>
+          <li><a href="#ki2-groups">안정 채널 그룹 설치</a></li>
+          <li><a href="#offline">오프라인 업데이트</a></li>
+          <li><a href="#recovery">이전 커널 복구</a></li>
+          <li><a href="#troubleshooting">문제 해결과 지원</a></li>
+        </ul>
+      </nav>
+      <div>
+        <section id="install" aria-labelledby="install-title">
+          <h2 id="install-title">설치와 첫 로그인</h2>
+          <ul class="editions">
+            <li><strong>GNOME 설치 ISO</strong> · 그래픽 운영 환경과 GDM/Wayland를 사용합니다.</li>
+            <li><strong>Minimal 설치 ISO</strong> · 콘솔과 SSH 키 로그인으로 서버를 운영합니다.</li>
+            <li><strong>업데이트 ISO</strong> · 기존 설치에 오프라인 패키지 업데이트를 적용할 때 사용합니다.</li>
+          </ul>
+          <ol>
+            <li><a href="/#download">공식 다운로드</a>에서 ISO를 받고, <a href="/#verify">공개 키 지문·Ed25519 서명·SHA-256</a>을 검증합니다. 공개 이미지는 x86_64용입니다.</li>
+            <li>선택한 설치 ISO로 부팅해 언어, 대상 디스크, 네트워크, 계정, 프로필을 설정합니다. 서버에 SSH로 접속할 계획이라면 사용할 공개 키를 준비하세요.</li>
+            <li>설치 요약에서 대상 디스크와 계정을 다시 확인한 뒤 설치를 시작합니다. 설치가 끝나면 ISO를 분리하고 설치한 디스크로 재부팅합니다.</li>
+            <li>GNOME은 GDM에서 설치 계정으로 로그인합니다. Minimal은 콘솔에서 주소와 SSH 서비스 상태를 확인한 뒤, 원격 PC에서 <code>ssh 계정@서버주소</code>로 접속합니다.</li>
+          </ol>
+          <p class="note">설치는 대상 디스크의 데이터를 변경할 수 있습니다. 디스크를 확인하고 필요한 데이터는 먼저 백업하세요.</p>
+          <p><a href="https://github.com/ProjectKIKI/KIKI-OS/blob/v1.3.0/docs/kiki-installer.ko.md">설치기 상세 문서</a></p>
+        </section>
+
+        <section id="operations" aria-labelledby="ops-title">
+          <h2 id="ops-title">시스템 운영</h2>
+          <p>GNOME의 <strong>KIKI 운영</strong> 화면에서 CPU·메모리·루트 디스크, 실패 서비스와 선택한 서비스의 로그를 살펴보고 GNOME Console로 점검을 이어갈 수 있습니다. 시스템 로그와 같은 권한이 필요한 작업은 인증을 요청할 수 있습니다.</p>
+          <p>Minimal에서도 아래 명령으로 버전, 주소, SSH 상태, 실패 서비스를 확인할 수 있습니다.</p>
+          <pre><code>cat /etc/os-release
+uname -r
+ip -br addr
+systemctl status sshd --no-pager
+systemctl --failed --no-pager</code></pre>
+          <p>이번 부팅의 SSH 로그가 필요하면 <code>sudo journalctl -b -u sshd --no-pager</code>를 사용합니다.</p>
+        </section>
+
+        <section id="ki2" aria-labelledby="ki2-title">
+          <h2 id="ki2-title">KI2 패키지 관리</h2>
+          <p><code>ki2ctl</code>은 저장소를 조회하고 런타임 의존성을 포함해 패키지를 설치·업그레이드하거나 제거합니다. 공식 채널을 연결하려면 <a href="https://repo.kikios.kr/">온라인 저장소 등록 안내</a>에서 공개 키 지문을 먼저 확인하세요.</p>
+          <pre><code>ki2ctl repo list
+sudo ki2ctl update --require-signature
+ki2ctl search base-files
+ki2ctl info base-files
+ki2ctl list</code></pre>
+          <p><code>update</code>는 서명과 인덱스를 확인해 목록을 갱신합니다. 실제 패키지 변경에는 <code>install</code>, <code>upgrade</code>, <code>remove</code>를 사용합니다. 저장소 목록에서 시험 채널과 <a href="https://repo.kikios.kr/ki2/v1.3/stable/">v1.3 LTS 안정 채널</a>을 확인할 수 있습니다.</p>
+        </section>
+
+        <section id="ki2-groups" aria-labelledby="ki2-groups-title">
+          <h2 id="ki2-groups-title">안정 채널 그룹 패키지 설치</h2>
+          <h3>공식 키와 저장소 서명 확인</h3>
+          <p><a href="https://repo.kikios.kr/#setup">공식 저장소 안내</a>에서 <code>kiki-os-release-ed25519.pub.pem</code> 파일을 받은 뒤 다음 명령으로 Ed25519 공개 키의 SHA-256 지문을 확인합니다.</p>
+          <pre><code>openssl pkey -pubin -in kiki-os-release-ed25519.pub.pem -outform DER | sha256sum</code></pre>
+          <p>지문이 <code>4878c129fce37c1a6059656dd639d2c7887ac29018df5894c3e4688cdd30d61d</code>와 일치하면 키를 설치하고 안정 채널의 서명을 검증합니다.</p>
+          <pre><code>sudo install -D -m 0644 kiki-os-release-ed25519.pub.pem \
+  /etc/ki2/trust/kikios-v1.3-stable.ed25519.pub
+sudo ki2ctl repo set https://repo.kikios.kr/ki2/v1.3/stable/ \
+  --name default --verify-key /etc/ki2/trust/kikios-v1.3-stable.ed25519.pub
+sudo ki2ctl update --require-signature
+ki2ctl repo list</code></pre>
+          <p><code>metadata verified</code>가 표시된 뒤 설치를 진행하세요. KI2는 패키지를 설치할 때 서명된 메타데이터에 연결된 인덱스의 SHA-256과 다운로드한 파일을 대조합니다. 서명이나 해시 검증이 실패하면 키 지문과 저장소 주소를 다시 확인하세요.</p>
+          <h3>필요한 그룹 선택 및 설치</h3>
+          <ul>
+            <li><code>container-containerd</code> — containerd와 runc 기반 OCI 런타임</li>
+            <li><code>container-crio</code> — CRI-O와 conmon, crun 기반 Kubernetes 런타임</li>
+            <li><code>kubernetes-node</code> — kubelet, kubeadm, kubectl 등 노드 도구</li>
+            <li><code>systemd-journal-extensions</code> — 저널 원격 송수신과 HTTP 게이트웨이. 리스너는 자동으로 활성화되지 않습니다.</li>
+            <li><code>xorg-runtime</code> — Xorg, Xvfb 및 기본 X11 터미널</li>
+          </ul>
+          <p><code>ki2ctl group info</code>와 <code>--dry-run</code>으로 패키지와 서비스 변경을 확인한 뒤 필요한 그룹의 설치 명령을 실행하세요. Kubernetes 노드를 구성할 때는 containerd 또는 CRI-O 중 사용할 런타임을 선택합니다.</p>
+          <pre><code>ki2ctl group info container-containerd
+sudo ki2ctl group install container-containerd --dry-run
+
+sudo ki2ctl group install container-containerd
+sudo ki2ctl group install container-crio
+sudo ki2ctl group install kubernetes-node
+sudo ki2ctl group install systemd-journal-extensions
+sudo ki2ctl group install xorg-runtime
+
+ki2ctl group list</code></pre>
+          <p><code>kubernetes-node</code>를 설치한 뒤 클러스터 초기화, 노드 참여, CNI 설정을 별도로 진행합니다. 두 노드 인수 시험에 사용한 Kubernetes 전용 커널은 별도 후보 채널에서 관리합니다.</p>
+        </section>
+
+        <section id="offline" aria-labelledby="offline-title">
+          <h2 id="offline-title">오프라인 업데이트</h2>
+          <p>이 예시는 설치된 KIKI OS에서 업데이트 ISO를 읽기 전용으로 연결하고 <code>base-files</code> 업데이트를 준비하는 방법입니다. 작업 전 백업하고, <a href="/#download">다운로드 페이지</a>에서 ISO와 공식 공개 키를 받아 <a href="/#verify">검증</a>한 뒤 로컬에 준비하세요.</p>
+          <ol>
+            <li>업데이트 ISO를 CD/DVD로 연결하고 <code>lsblk</code>로 장치 이름을 확인합니다. 예시는 <code>/dev/sr0</code>을 사용합니다.</li>
+            <li><a href="https://repo.kikios.kr/#setup">저장소 안내</a>의 <code>sudo install</code> 명령으로 공식 공개 키를 아래 경로에 준비합니다.</li>
+            <li>업데이트를 준비하고 <code>reboot_required</code>가 표시되면 작업을 저장한 뒤 재부팅합니다.</li>
+          </ol>
+          <pre><code>sudo mkdir -p /mnt/kiki-update
+sudo mount -o ro /dev/sr0 /mnt/kiki-update
+sudo ki2ctl --repo /mnt/kiki-update/kiki offline-stage base-files \
+  --verify-key /etc/ki2/trust/kikios-v1.3-stable.ed25519.pub</code></pre>
+          <p>재부팅 후 <code>ki2ctl list</code>와 <code>cat /etc/os-release</code>로 결과를 확인합니다. v1.3에서는 Hyper‑V에서 <code>base-files</code> 업데이트와 재부팅을 검증했습니다.</p>
+        </section>
+
+        <section id="recovery" aria-labelledby="recovery-title">
+          <h2 id="recovery-title">이전 커널 복구</h2>
+          <p>EFI 부팅 메뉴에 <strong>KIKI OS previous kernel (verified)</strong> 항목이 있으면, 문제 발생 시 콘솔에서 이 항목을 선택해 이전 커널과 initramfs로 부팅할 수 있습니다.</p>
+          <p>이 기능이 복구하는 범위는 커널과 초기 부팅 환경입니다. 사용자 데이터와 전체 파일시스템을 되돌리려면 별도 백업이 필요합니다. 복구 부팅 후 문제를 확인하고 정상 부팅 항목으로 돌아갑니다.</p>
+        </section>
+
+        <section id="troubleshooting" aria-labelledby="trouble-title">
+          <h2 id="trouble-title">문제 해결과 지원</h2>
+          <ul>
+            <li><strong>설치 후 다시 설치기가 나타남</strong> · 설치 ISO를 분리하고 펌웨어의 기본 부팅 장치가 설치 디스크인지 확인하세요.</li>
+            <li><strong>Minimal SSH 접속 실패</strong> · 콘솔에서 IP와 <code>sshd</code> 상태를 확인하고, 로그인 계정과 사전에 등록한 공개 키가 맞는지 확인하세요.</li>
+            <li><strong>KI2 서명 검증 실패</strong> · 안정 채널 주소와 공식 키 지문을 확인한 뒤 인덱스를 다시 갱신하세요.</li>
+          </ul>
+          <p>Hyper‑V에서 오프라인 설치, GNOME Wayland·Minimal SSH 키 로그인, 업데이트와 EFI 복구를 검증했습니다. 쿠버네티스 초기화·조인과 실장비 호환성은 <a href="/#roadmap">개발 로드맵</a>에서 진행 범위를 확인하세요.</p>
+          <p>문제를 제보할 때는 ISO 종류와 버전, 실행 환경, 재현 절차를 적어 주세요. <a href="https://github.com/ProjectKIKI/KIKI-OS/issues">GitHub 이슈</a> · <a href="https://git.vlab.dustbox.kr/dustbox/kiki-os/issues">Gitea 이슈</a></p>
+        </section>
+      </div>
+    </div>
+    <footer>KIKI OS v1.3 LTS · 2026년 11월 25일 기준</footer>
+  </main>
+</body>
+</html>

@@ -1,0 +1,174 @@
+{
+  "state": "review-only",
+  "source_commit": "b87be8b0670a8991ec35510ecfb729eec1892f0f",
+  "stable_index_url": "https://repo.kikios.kr/ki2/v1.3/stable/repo/index.x86_64.json",
+  "stable_index_sha256": "9e5be8948a49e536b669585dcce57d1c8a2d0cf0a28ac6d37636f216536da026",
+  "existing_package_count": 238,
+  "proposed_package_count": 254,
+  "additions": [
+    {
+      "name": "cni-plugins",
+      "file": "cni-plugins-1.7.0-4.x86_64.ki2",
+      "sha256": "7e9335d77b28cc91dcf92090bff658ba4ab478f694bcec81a5dc4bb96527e5e6",
+      "runtime_dependencies": [
+        "glibc",
+        "iproute2"
+      ]
+    },
+    {
+      "name": "conmon",
+      "file": "conmon-2.1.13-2.x86_64.ki2",
+      "sha256": "82d7fd9c064d731a7275da05db71eae3e8c39642b5f70315747405974c7762c9",
+      "runtime_dependencies": [
+        "glibc"
+      ]
+    },
+    {
+      "name": "containerd",
+      "file": "containerd-2.1.0-4.x86_64.ki2",
+      "sha256": "755cf2c9784b1b9b6fe04981e25c25050723b7899512204df251e4aa29ff2441",
+      "runtime_dependencies": [
+        "glibc",
+        "runc",
+        "systemd"
+      ]
+    },
+    {
+      "name": "cri-o",
+      "file": "cri-o-1.36.0-2.x86_64.ki2",
+      "sha256": "fe30eb71474f1becbc3505b7f73e8433bab5e2b18b034dc6edcbfdf52ec3e0bf",
+      "runtime_dependencies": [
+        "conmon",
+        "crun",
+        "glibc",
+        "libseccomp",
+        "systemd"
+      ]
+    },
+    {
+      "name": "cri-tools",
+      "file": "cri-tools-1.36.0-2.x86_64.ki2",
+      "sha256": "8791b13b08b67fb113357664934892c78c76389afdc74984a204f41cb0abb84a",
+      "runtime_dependencies": [
+        "glibc"
+      ]
+    },
+    {
+      "name": "crun",
+      "file": "crun-1.23.1-2.x86_64.ki2",
+      "sha256": "9abda29d814264df4c3712f01789845946d850d0c2eda858d1e3f505a45024ac",
+      "runtime_dependencies": [
+        "glibc",
+        "libseccomp"
+      ]
+    },
+    {
+      "name": "kiki-kubeadm",
+      "file": "kiki-kubeadm-0.1.0-2.x86_64.ki2",
+      "sha256": "744189823a3f8411c37a2265e31c541e13f22afe0cee5a50186a203c8adc9e18",
+      "runtime_dependencies": [
+        "python",
+        "kubeadm"
+      ]
+    },
+    {
+      "name": "kiki-x11-runtime",
+      "file": "kiki-x11-runtime-0.1.0-2.x86_64.ki2",
+      "sha256": "1e72f30b7c683548f265f0e2da179b6cfcbdbc8dfd6e1f4db34b0856be1024e5",
+      "runtime_dependencies": [
+        "glibc",
+        "xkeyboard-config",
+        "ncurses",
+        "util-linux",
+        "coreutils",
+        "bash",
+        "python"
+      ]
+    },
+    {
+      "name": "kube-node-config",
+      "file": "kube-node-config-0.1.0-4.x86_64.ki2",
+      "sha256": "786e142801da1ba92cdb75ad14512ba4f0c53524089b0881f3d57f94943e3c00",
+      "runtime_dependencies": [
+        "cri-o",
+        "kubelet",
+        "nftables",
+        "systemd"
+      ]
+    },
+    {
+      "name": "kubeadm",
+      "file": "kubeadm-1.36.1-2.x86_64.ki2",
+      "sha256": "ae042fb1e7d7c559ad047b0b77315c51fd56cffe255d0b581cd678654fae1e6e",
+      "runtime_dependencies": [
+        "ca-certificates",
+        "cri-tools",
+        "kubelet",
+        "kubectl"
+      ]
+    },
+    {
+      "name": "kubectl",
+      "file": "kubectl-1.36.1-2.x86_64.ki2",
+      "sha256": "e7ca5a5f076c213a0841909d39b1fecae11ea3e13f05b638dfb71b972f9458d0",
+      "runtime_dependencies": [
+        "ca-certificates",
+        "glibc"
+      ]
+    },
+    {
+      "name": "kubelet",
+      "file": "kubelet-1.36.1-4.x86_64.ki2",
+      "sha256": "9586b5fd73cf58084060a7dfa0b0fc40427245c3754638ba134ed72aeb4e57d6",
+      "runtime_dependencies": [
+        "glibc",
+        "systemd",
+        "cni-plugins",
+        "cri-tools",
+        "conntrack-tools",
+        "e2fsprogs",
+        "iproute2",
+        "iptables",
+        "socat"
+      ]
+    },
+    {
+      "name": "libmicrohttpd",
+      "file": "libmicrohttpd-1.0.10-1.x86_64.ki2",
+      "sha256": "4afe4c3b6a8fb837f5b72ae8db81d3e0e454a72c9e70d84b644d679bed190600",
+      "runtime_dependencies": [
+        "gnutls"
+      ]
+    },
+    {
+      "name": "runc",
+      "file": "runc-1.3.0-2.x86_64.ki2",
+      "sha256": "6bc6fbe156aa6a9fbdadc955fd071a5b0f2190b8004a094e7b53adef5c3ac0bb",
+      "runtime_dependencies": [
+        "glibc",
+        "libseccomp"
+      ]
+    },
+    {
+      "name": "systemd-journal-gatewayd",
+      "file": "systemd-journal-gatewayd-255.7-1.x86_64.ki2",
+      "sha256": "1ca15ae9798b78471ebc3485bb55fa656a9b30f51b4b6ece32c7401dec2eb2c0",
+      "runtime_dependencies": [
+        "systemd",
+        "libmicrohttpd",
+        "gnutls"
+      ]
+    },
+    {
+      "name": "systemd-journal-transport",
+      "file": "systemd-journal-transport-255.7-2.x86_64.ki2",
+      "sha256": "25e3e4df35c9267a349e323bc76ef31b50facabd7d87442efe202ff372f9509e",
+      "runtime_dependencies": [
+        "systemd",
+        "libmicrohttpd",
+        "gnutls",
+        "curl"
+      ]
+    }
+  ]
+}
