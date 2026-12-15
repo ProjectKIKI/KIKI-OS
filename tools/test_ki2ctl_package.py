@@ -32,7 +32,12 @@ class Ki2CtlPackageTests(unittest.TestCase):
             source = archive.extractfile(member).read()
         self.assertEqual(source, (repo / "distro/sources/ki2ctl/usr/bin/ki2ctl").read_bytes())
         with tempfile.TemporaryDirectory(prefix="kiki-packaged-cli-") as tmp:
-            script = Path(tmp) / "ki2ctl"
+            script = Path(tmp) / "usr/bin/ki2ctl"
+            script.parent.mkdir(parents=True)
+            catalog = Path(tmp) / "usr/share/ki2/package-groups.json"
+            catalog.parent.mkdir(parents=True)
+            with tarfile.open(package, "r:gz") as archive:
+                catalog.write_bytes(archive.extractfile("rootfs/usr/share/ki2/package-groups.json").read())
             script.write_bytes(source)
             environment = os.environ.copy()
             environment["KIKI_TEST_KI2CTL_SCRIPT"] = str(script)

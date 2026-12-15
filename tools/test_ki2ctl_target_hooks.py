@@ -1,6 +1,7 @@
 """Actual packaged Python/ki2ctl/hooks inside a disposable chroot."""
 import json
 import os
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -17,12 +18,23 @@ class TargetHookTests(unittest.TestCase):
         recipes = ki2build.load_recipes(repo / "distro/recipes")
         with tempfile.TemporaryDirectory(prefix="kiki-target-hooks-") as tmp:
             root = Path(tmp) / "root"
+            # An acceptance repository can contain newer runtime releases than the recipe tree.
+            index_path = os.environ.get("KIKI_TEST_RUNTIME_INDEX")
+            entries = {}
+            if index_path:
+                entries = {x["name"]: x for x in json.loads(Path(index_path).read_text())["packages"]}
             for name in ki2build.dependency_closure(recipes, ["ki2ctl"], "x86_64", include_build_deps=False):
                 package = repo / "dist/ki2/packages/x86_64" / ki2build.package_filename(recipes[name], "x86_64")
+                if index_path:
+                    entry = entries[name]
+                    self.assertEqual(Path(entry["file"]).name, entry["file"])
+                    package = package.with_name(entry["file"])
+                    self.assertEqual(ki2build.file_sha256(package), entry["sha256"])
                 self.assertTrue(package.is_file(), str(package))
                 ki2build.extract_package_rootfs(package, root)
             (root / "dev").mkdir(exist_ok=True)
-            (root / "dev/null").write_bytes(b"")  # I/O fixture only, no mounted devices.
+            # Match the installed system. A regular file intentionally defers Info hooks.
+            os.mknod(root / "dev/null", stat.S_IFCHR | 0o666, os.makedev(1, 3))
             def run(arguments, success=True):
                 result = subprocess.run(["chroot", str(root)] + arguments,
                                         env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"},

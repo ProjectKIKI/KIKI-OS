@@ -24,6 +24,14 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
 
 
 class Ki2CtlTests(unittest.TestCase):
+    def test_development_catalog_includes_c_toolchain(self):
+        catalog = SCRIPT.parents[1] / "share/ki2/package-groups.json"
+        groups = json.loads(catalog.read_text(encoding="utf-8"))["groups"]
+        development, = (group for group in groups if group["id"] == "development")
+        self.assertIn("minimal", development["requires"])
+        for package in ("make", "gcc", "binutils", "linux-headers"):
+            self.assertIn(package, development["packages"]["mandatory"])
+
     def test_info_transactions_preserve_index_and_rollback_hooks(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -218,6 +226,42 @@ class Ki2CtlTests(unittest.TestCase):
             self.assertEqual((target / "usr/bin/hello").read_text(encoding="utf-8"), "v2\n")
             installed = self.run_ki2ctl(target, "list").stdout
             self.assertIn("hello\t2-1", installed)
+
+    def test_legacy_base_files_upgrade_replaces_release_identity_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = base / "repo"
+            target = base / "target"
+            (repo / "repo").mkdir(parents=True)
+            repo_url = serve_directory(repo)
+            old = repo / "packages/base-files-1-1.x86_64.ki2"
+            new = repo / "packages/base-files-2-1.x86_64.ki2"
+            for package, version, release in ((old, "1", "1.3.0"), (new, "2", "1.3.1")):
+                write_ki2_package(package, name="base-files", version=version, dependencies=[], files={
+                    "rootfs/etc/os-release": f'VERSION_ID="{release}"\n'.encode(),
+                    "rootfs/etc/profile": f"# packaged profile {version}\n".encode(),
+                })
+            index = repo / "repo/index.x86_64.json"
+            write_index(index, [old])
+            self.run_ki2ctl(target, "repo", "set", repo_url)
+            self.run_ki2ctl(target, "update")
+            self.run_ki2ctl(target, "install", "base-files")
+
+            state = target / "var/lib/ki2/installed.json"
+            installed = json.loads(state.read_text(encoding="utf-8"))
+            installed["packages"]["base-files"].pop("config_hashes")
+            state.write_text(json.dumps(installed), encoding="utf-8")
+            profile = target / "etc/profile"
+            profile.write_bytes(b"# local profile\n")
+
+            write_index(index, [old, new])
+            self.run_ki2ctl(target, "update")
+            self.run_ki2ctl(target, "upgrade", "base-files")
+            self.assertEqual((target / "etc/os-release").read_text(encoding="utf-8"), 'VERSION_ID="1.3.1"\n')
+            self.assertEqual(list((target / "etc").glob("os-release.ki2new-*")), [])
+            self.assertEqual(profile.read_bytes(), b"# local profile\n")
+            defaults = list((target / "etc").glob("profile.ki2new-*"))
+            self.assertEqual([path.read_bytes() for path in defaults], [b"# packaged profile 2\n"])
 
     def test_install_rejects_file_owned_by_another_package(self):
         with tempfile.TemporaryDirectory() as tmp:

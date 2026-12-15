@@ -48,7 +48,8 @@
           "ki2ctl",
           "kiki-agent",
           "kiki-netconfig",
-          "kiki-installer-tui"
+          "kiki-installer-tui",
+          "kiki-minimal-security"
         ],
         "optional": []
       },
@@ -134,14 +135,14 @@
       }
     },
     {
-      "description_ko": "GTK4 한국어 설치 화면과 Cage Wayland 키오스크 런타임",
+      "description_ko": "설치된 데스크톱에서 실행하는 GTK4 한국어 설치 화면",
       "id": "installer-gui",
       "name_en": "Graphical installer",
       "name_ko": "그래픽 설치 프로그램",
       "packages": {
         "default": [],
         "mandatory": [
-          "kiki-installer-gtk"
+          "kiki-installer-gtk-native"
         ],
         "optional": []
       },
@@ -358,6 +359,8 @@
         "default": [],
         "mandatory": [
           "openscap",
+          "libgcc",
+          "nftables",
           "kiki-security-content"
         ],
         "optional": []

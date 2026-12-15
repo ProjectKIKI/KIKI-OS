@@ -1,0 +1,22 @@
+[[recipe]]
+name = "kiki-installer-gtk-native"
+version = "0.1.0"
+release = 1
+summary = "KIKI OS GTK installer frontend for an installed desktop"
+license = "GPL-3.0-or-later"
+tier = "desktop"
+architectures = ["x86_64"]
+
+[recipe.source]
+type = "local"
+path = "cmd/kiki-installer-gtk"
+inputs = ["assets/brand/kikios-kiki-wordmark-v1.png"]
+
+[recipe.dependencies]
+build = ["pkgconf", "gtk", "linux-headers"]
+runtime = ["gtk", "kiki-installer-tui"]
+
+[recipe.build]
+system = "custom"
+compile = ['make -C "${KI2_SOURCE_DIR}" CC=cc CFLAGS="--sysroot=${KI2_SYSROOT} ${KI2_SYSROOT_CPPFLAGS} -O2 -pipe -march=x86-64-v2 -mtune=generic -Wall -Wextra -Werror -fstack-protector-strong" LDFLAGS="--sysroot=${KI2_SYSROOT} ${KI2_SYSROOT_LDFLAGS} -Wl,-z,relro,-z,now"']
+install = ['make -C "${KI2_SOURCE_DIR}" install DESTDIR="${KI2_DESTDIR}" BRAND_ICON="${KI2_REPO_ROOT}/assets/brand/kikios-kiki-wordmark-v1.png"']

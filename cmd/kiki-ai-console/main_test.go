@@ -55,6 +55,14 @@ func TestLoopbackEndpointDetection(t *testing.T) {
 	}
 }
 
+func TestColdRequestStopsBeforeInferenceOnTimeout(t *testing.T) {
+	var out bytes.Buffer
+	c := &console{out: &out, awaitModel: func(context.Context) error { return context.DeadlineExceeded }}
+	if _, err := c.makePlan(context.Background(), "안녕하세요"); err == nil || c.awaitModel == nil {
+		t.Fatal("cold request must stop before planning and retain the readiness check")
+	}
+}
+
 func TestWaitForRuntimeRetriesUntilHealthy(t *testing.T) {
 	var requests atomic.Int32
 	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
@@ -62,7 +70,10 @@ func TestWaitForRuntimeRetriesUntilHealthy(t *testing.T) {
 			t.Fatalf("health path = %q", request.URL.Path)
 		}
 		status := http.StatusOK
-		if requests.Add(1) == 1 {
+		switch requests.Add(1) {
+		case 1:
+			status = http.StatusNotFound
+		case 2:
 			status = http.StatusServiceUnavailable
 		}
 		return &http.Response{StatusCode: status, Body: http.NoBody, Header: make(http.Header)}, nil
@@ -73,8 +84,8 @@ func TestWaitForRuntimeRetriesUntilHealthy(t *testing.T) {
 	if err := waitForRuntimeWithClient(ctx, "http://127.0.0.1:8080/v1/chat/completions", client, time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	if requests.Load() < 2 {
-		t.Fatalf("requests = %d, want at least 2", requests.Load())
+	if requests.Load() != 3 {
+		t.Fatalf("requests = %d, want 3", requests.Load())
 	}
 }
 

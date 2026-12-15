@@ -1,0 +1,17 @@
+[[recipe]]
+name = "kiki-minimal-security"
+version = "1.0.0"
+release = 1
+summary = "Minimal boot defaults for SSH host keys, time sync and input filtering"
+license = "GPL-3.0-or-later"
+tier = "base"
+architectures = ["x86_64"]
+[recipe.source]
+type = "local"
+path = "distro/sources/kiki-minimal-security"
+[recipe.dependencies]
+build = []
+runtime = ["systemd", "openssh", "nftables"]
+[recipe.build]
+system = "copy"
+skip_sysroot = true

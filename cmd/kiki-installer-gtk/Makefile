@@ -10,8 +10,8 @@ GTK_LIBS := $(shell pkg-config --libs gtk4)
 
 all: kiki-installer-gtk
 
-kiki-installer-gtk: main.c network.h disk.h
-	$(CC) $(CFLAGS) $(GTK_CFLAGS) -o $@ $< $(GTK_LIBS)
+kiki-installer-gtk: main.c network.h disk.h catalog.generated.h
+	$(CC) $(CFLAGS) $(GTK_CFLAGS) $(LDFLAGS) -o $@ $< $(GTK_LIBS)
 
 install: kiki-installer-gtk
 	install -Dm755 kiki-installer-gtk $(DESTDIR)$(PREFIX)/bin/kiki-installer-gtk

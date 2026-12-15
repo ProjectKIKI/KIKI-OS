@@ -6,7 +6,7 @@ After=systemd-user-sessions.service kiki-llama-server.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/kiki-ai-console --config /etc/kiki/ai-console.json --wait-local-runtime=90s
+ExecStart=/usr/bin/kiki-ai-console --config /etc/kiki/ai-console.json
 Restart=always
 RestartSec=2
 TTYPath=/dev/%I

@@ -35,3 +35,23 @@ func TestClientPlansWithOpenAICompatibleEndpoint(t *testing.T) {
 		t.Fatalf("unexpected plan: %#v", plan)
 	}
 }
+
+func TestExplanationRejectsCommandPlan(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b chatRequest
+		if json.NewDecoder(r.Body).Decode(&b) != nil || !strings.Contains(b.Messages[0].Content, "Linux") || strings.Contains(b.Messages[1].Content, "private-inventory") {
+			t.Error("unexpected explanation payload")
+		}
+		plan := Plan{Schema: PlanSchema, SummaryKO: "확인", Risk: "low", ImpactKO: "없음", ConfirmationKO: "실행?", Commands: []Command{{DescriptionKO: "확인", Argv: []string{"lsblk"}}}}
+		data, _ := json.Marshal(plan)
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": chatMessage{Content: string(data)}}}})
+	}))
+	defer server.Close()
+	c := Client{Endpoint: server.URL, Model: "test", OnReply: func(string) {}}
+	if _, err := c.Plan(context.Background(), "설명만 해 주세요. 실행하지 마세요.", "private-inventory"); err == nil || !strings.Contains(err.Error(), "discarded") {
+		t.Fatal(err)
+	}
+	if explanationOnly.MatchString("서비스를 재시작해 주세요") {
+		t.Fatal("action incorrectly suppressed")
+	}
+}

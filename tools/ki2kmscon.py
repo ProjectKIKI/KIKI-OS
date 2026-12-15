@@ -115,16 +115,16 @@ def build(work, output):
         for value in paths:
             path = Path(value)
             if value.startswith("/usr/share/licenses/") and path.is_file():
-                copy(path, output / value.lstrip("/"))
+                copy(path, output / "usr/share/licenses/kiki-kmscon/dependencies" / path.relative_to("/usr/share/licenses"))
     for name in SOURCES:
         source = work / (name + "-source") / (name + "-" + SOURCES[name][0])
         for path in source.glob("COPYING*"):
-            copy(path, output / "usr/share/licenses" / name / path.name)
+            copy(path, output / "usr/share/licenses/kiki-kmscon/dependencies" / name / path.name)
         for path in source.glob("LICENSE*"):
             if path.is_file():
-                copy(path, output / "usr/share/licenses" / name / path.name)
+                copy(path, output / "usr/share/licenses/kiki-kmscon/dependencies" / name / path.name)
             elif path.is_dir():
-                shutil.copytree(path, output / "usr/share/licenses" / name / path.name, dirs_exist_ok=True)
+                shutil.copytree(path, output / "usr/share/licenses/kiki-kmscon/dependencies" / name / path.name, dirs_exist_ok=True)
     inventory = subprocess.check_output(["rpm", "-q", *sorted(packages)], text=True).splitlines()
     manifest = output / "usr/share/doc/kiki-kmscon/build.json"
     manifest.parent.mkdir(parents=True, exist_ok=True)

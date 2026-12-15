@@ -1,0 +1,9 @@
+[Unit]
+Description=Generate missing OpenSSH host keys
+Before=sshd.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/ssh-keygen -A

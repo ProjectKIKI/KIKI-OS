@@ -71,7 +71,7 @@ func readAPIKey(path string) (string, error) {
 func main() {
 	configPath := flag.String("config", "/etc/kiki/ai-console.json", "Configuration file")
 	once := flag.String("once", "", "Plan one request without execution, then exit")
-	waitLocalRuntime := flag.Duration("wait-local-runtime", 0, "Local AI runtime readiness timeout")
+	waitLocalRuntime := flag.Duration("wait-local-runtime", 4*time.Minute, "Local AI runtime readiness timeout")
 	flag.Parse()
 
 	cfg, err := loadConfig(*configPath)
@@ -84,19 +84,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Cannot read API key:", err)
 		os.Exit(1)
 	}
+	console := newConsole(cfg, apiKey, os.Stdin, os.Stdout, os.Stderr)
 	if *waitLocalRuntime > 0 && isLoopbackEndpoint(cfg.Endpoint) {
-		fmt.Fprintln(os.Stdout, "Waiting for the local AI runtime...")
-		waitContext, cancel := context.WithTimeout(context.Background(), *waitLocalRuntime)
-		err := waitForRuntime(waitContext, cfg.Endpoint)
-		cancel()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "Warning: local AI runtime is not ready:", err)
-			fmt.Fprintln(os.Stderr, "Use tty2: systemctl status kiki-llama-server.service; journalctl -u kiki-llama-server.service")
-		} else {
-			fmt.Fprintln(os.Stdout, "Local AI runtime is ready.")
+		console.awaitModel = func(ctx context.Context) error {
+			waitContext, cancel := context.WithTimeout(ctx, *waitLocalRuntime)
+			defer cancel()
+			return waitForRuntime(waitContext, cfg.Endpoint, console.out)
 		}
 	}
-	console := newConsole(cfg, apiKey, os.Stdin, os.Stdout, os.Stderr)
 	if *once != "" {
 		if err := console.planOnly(context.Background(), *once); err != nil {
 			fmt.Fprintln(os.Stderr, "Planning error:", err)
@@ -132,11 +127,13 @@ func runtimeHealthURL(rawEndpoint string) (string, error) {
 	return parsed.String(), nil
 }
 
-func waitForRuntime(ctx context.Context, endpoint string) error {
-	return waitForRuntimeWithClient(ctx, endpoint, &http.Client{Timeout: 2 * time.Second}, time.Second)
+func waitForRuntime(ctx context.Context, endpoint string, out io.Writer) error {
+	return waitForRuntimeWithClient(ctx, endpoint, &http.Client{Timeout: 2 * time.Second}, time.Second, out)
 }
 
-func waitForRuntimeWithClient(ctx context.Context, endpoint string, client *http.Client, retryInterval time.Duration) error {
+func waitForRuntimeWithClient(ctx context.Context, endpoint string, client *http.Client, retryInterval time.Duration, progress ...io.Writer) error {
+	start := time.Now()
+	next := 5 * time.Second
 	healthURL, err := runtimeHealthURL(endpoint)
 	if err != nil {
 		return err
@@ -152,7 +149,7 @@ func waitForRuntimeWithClient(ctx context.Context, endpoint string, client *http
 		response, requestErr := client.Do(request)
 		if requestErr == nil {
 			_ = response.Body.Close()
-			if response.StatusCode != http.StatusServiceUnavailable && response.StatusCode < 500 {
+			if response.StatusCode == http.StatusOK {
 				return nil
 			}
 			lastError = fmt.Errorf("%s response: HTTP %d", healthURL, response.StatusCode)
@@ -166,6 +163,10 @@ func waitForRuntimeWithClient(ctx context.Context, endpoint string, client *http
 			}
 			return ctx.Err()
 		case <-ticker.C:
+			if elapsed := time.Since(start); len(progress) > 0 && elapsed >= next {
+				fmt.Fprintf(progress[0], "모델 준비 중 · %d초 경과 · 질문을 보관하고 있습니다.\n", int(elapsed.Seconds()))
+				next = elapsed + 5*time.Second
+			}
 		}
 	}
 }
@@ -175,13 +176,15 @@ type planner interface {
 }
 
 type console struct {
-	planner  planner
-	executor aiconsole.Executor
-	reader   *bufio.Scanner
-	hangul   *hangulLineReader
-	out      io.Writer
-	errOut   io.Writer
-	auditLog string
+	streamed   bool
+	awaitModel func(context.Context) error
+	planner    planner
+	executor   aiconsole.Executor
+	reader     *bufio.Scanner
+	hangul     *hangulLineReader
+	out        io.Writer
+	errOut     io.Writer
+	auditLog   string
 }
 
 func newConsole(cfg config, apiKey string, in io.Reader, out, errOut io.Writer) *console {
@@ -241,15 +244,41 @@ func (c *console) planOnly(ctx context.Context, request string) error {
 	if err != nil {
 		return err
 	}
-	renderPlan(c.out, plan)
+	c.display(plan)
 	return nil
 }
 
+func (c *console) display(plan aiconsole.Plan) {
+	if c.streamed && plan.Schema == aiconsole.MessageSchema {
+		fmt.Fprintln(c.out, "No commands were executed.")
+		return
+	}
+	renderPlan(c.out, plan)
+}
+
 func (c *console) makePlan(ctx context.Context, request string) (aiconsole.Plan, error) {
+	if c.awaitModel != nil {
+		fmt.Fprintln(c.out, "Waiting for the local AI runtime...")
+		if err := c.awaitModel(ctx); err != nil {
+			return aiconsole.Plan{}, fmt.Errorf("local AI not ready, request not sent (check kiki-llama-server.service): %w", err)
+		}
+		fmt.Fprintln(c.out, "Local AI runtime is ready.")
+		c.awaitModel = nil
+	}
 	fmt.Fprintln(c.out, "Inspecting the system and preparing a response...")
 	planContext, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	return c.planner.Plan(planContext, request, aiconsole.PlanningInventory(planContext))
+	c.streamed = false
+	planner := c.planner
+	if client, ok := planner.(aiconsole.Client); ok && isLoopbackEndpoint(client.Endpoint) {
+		client.OnReply = func(chunk string) { c.streamed = true; fmt.Fprint(c.out, chunk) }
+		planner = client
+	}
+	plan, err := planner.Plan(planContext, request, aiconsole.PlanningInventory(planContext))
+	if c.streamed {
+		fmt.Fprintln(c.out)
+	}
+	return plan, err
 }
 
 func (c *console) handle(ctx context.Context, request string) error {
@@ -258,7 +287,7 @@ func (c *console) handle(ctx context.Context, request string) error {
 		if err != nil {
 			return err
 		}
-		renderPlan(c.out, plan)
+		c.display(plan)
 		if plan.Schema == aiconsole.MessageSchema {
 			return nil
 		}

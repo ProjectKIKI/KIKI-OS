@@ -2,7 +2,7 @@
 set -eu
 
 model=/var/lib/kiki/models/kiki-ops.gguf
-server_args="--model $model --alias kiki-ops --host 127.0.0.1 --port 8080 --ctx-size 4096"
+server_args="--model $model --alias kiki-ops --host 127.0.0.1 --port 8080 --ctx-size 4096 --parallel 1 --no-warmup"
 machine_root=/var/lib/machines/kiki-ai
 
 if [ -x /usr/bin/systemd-nspawn ] && [ -f "$machine_root/etc/os-release" ]; then

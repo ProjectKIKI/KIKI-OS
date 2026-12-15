@@ -1098,6 +1098,33 @@ def explicit_install_reasons(args: argparse.Namespace, names: list[str]) -> dict
     return {name: sorted(values) for name, values in reasons.items()}
 
 
+def refresh_library_cache(root: Path, tx: dict[str, Any]) -> None:
+    data = load_pending_hooks(root)
+    pending = [item for item in data.get("hooks", [])
+               if isinstance(item, dict) and item.get("action") == "ldconfig"
+               and item.get("status") != "applied"]
+    if not pending:
+        return
+    # Partial staging trees may not yet have a loader configuration.
+    if root != Path("/") and not (root / "etc/ld.so.conf").is_file():
+        return
+    remember_backup(root, tx, "/etc/ld.so.cache")
+    update_transaction(root, tx)
+    # Use the host tool, restrict writes to the cache and preserve package symlinks.
+    command = ["/sbin/ldconfig", "-X", "-i"]
+    if root != Path("/"):
+        command.extend(["-r", str(root)])
+    try:
+        subprocess.run(command, check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise Ki2CtlError(f"ldconfig failed: {exc}") from exc
+    for item in pending:
+        item.update(status="applied", applied_at=dt.datetime.now(UTC).isoformat())
+        item.pop("last_error", None)
+    save_pending_hooks(root, data)
+    print("ran ldconfig")
+
+
 def execute_install_plan(
     args: argparse.Namespace,
     plan: list[tuple[Repo, dict[str, Any]]],
@@ -1136,7 +1163,12 @@ def execute_install_plan(
             with tarfile.open(package_path,'r:gz') as archive:
                 for member in archive:
                     if not member.name.startswith('rootfs/etc/') or not member.isfile():continue
-                    path='/'+member.name[len('rootfs/'):];handle=archive.extractfile(member)
+                    path='/'+member.name[len('rootfs/'):]
+                    # The distribution identity follows the installed base-files release.
+                    # Legacy installations may not have a recorded default for this file.
+                    if package_name == 'base-files' and path == '/etc/os-release':
+                        continue
+                    handle=archive.extractfile(member)
                     default=hashlib.sha256(handle.read()).hexdigest();defaults[path]=default
                     target=safe_target(args.root,path.lstrip('/'))
                     if path in previous.get('files',[]) and (target.is_file() or target.is_symlink()):
@@ -1155,6 +1187,7 @@ def execute_install_plan(
             tx.setdefault("events", []).append({"event": "installed", "package": pkg.get("name", ""), "files": len(files)})
             update_transaction(args.root, tx)
             print(f"installed {pkg['name']} ({len(files)} files)")
+        refresh_library_cache(args.root, tx)
     except Exception as exc:
         tx.setdefault("events", []).append({"event": "error", "message": str(exc)})
         update_transaction(args.root, tx)
@@ -1318,6 +1351,21 @@ def record_group_install(
     *,
     with_optional: bool,
 ) -> None:
+    # Enable only the selected guest integration, never inherited server units.
+    guest_units = {
+        "vm-kvm": ("qemu-guest-agent.service",),
+        "vm-hyperv": ("hv-kvp-daemon.service", "hv-vss-daemon.service"),
+    }
+    units = [unit for unit in guest_units.get(group_id, ())
+             if unit in services and unit not in disabled_services]
+    if units:
+        command = ["systemctl"]
+        if root != Path("/"):
+            command.extend(["--root", str(root)])
+        try:
+            subprocess.run([*command, "enable", *units], check=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Ki2CtlError(f"{group_id}: guest service enable failed: {exc}") from exc
     db = load_installed(root)
     db.setdefault("groups", {})[group_id] = {
         "id": group_id,
@@ -1348,8 +1396,6 @@ def command_group_install(args: argparse.Namespace) -> None:
         return
     reasons = {name: [group_reason(args.name)] for name in resolved_package_names}
     execute_install_plan(args, plan, reasons_by_package=reasons)
-    if "development" in resolved_groups and args.root == Path("/"):
-        refresh_development_library_cache(args.root)
     record_group_install(
         args.root,
         args.name,
@@ -1534,6 +1580,7 @@ def command_remove(args: argparse.Namespace) -> None:
                 group_record["packages"] = group_packages
                 group_record["status"] = "partial"
         save_installed(args.root, db)
+        refresh_library_cache(args.root, tx)
     except Exception as exc:
         tx.setdefault("events", []).append({"event": "error", "message": str(exc)})
         update_transaction(args.root, tx)
@@ -1704,6 +1751,9 @@ def run_hook_action(action: str, root: Path, dry_run: bool) -> bool:
         print(f"deferred {action}: apply inside the installed system or run with --root /")
         return False
     if action == "info-index-rebuild":
+        if not Path("/dev/null").is_char_device():
+            print("deferred info-index-rebuild: /dev/null unavailable")
+            return False
         rebuild_info_index(root)
         print(f"ran {action}")
         return True
@@ -1724,27 +1774,6 @@ def run_hook_action(action: str, root: Path, dry_run: bool) -> bool:
         raise Ki2CtlError(f"hook failed: {action}: {exc}") from exc
     print(f"ran {action}")
     return True
-
-
-def refresh_development_library_cache(root: Path) -> None:
-    data = load_pending_hooks(root)
-    pending = [item for item in data.get("hooks", []) if isinstance(item, dict)
-               and item.get("action") == "ldconfig" and item.get("status") != "applied"]
-    if not pending:
-        return
-    try:
-        subprocess.run(["/sbin/ldconfig"], check=True)
-    except (OSError, subprocess.CalledProcessError) as exc:
-        for item in pending:
-            item.update(status="failed", last_error=str(exc))
-        save_pending_hooks(root, data)
-        raise Ki2CtlError(f"development: ldconfig failed: {exc}") from exc
-    applied_at = dt.datetime.now(UTC).isoformat()
-    for item in pending:
-        item.update(status="applied", applied_at=applied_at)
-        item.pop("last_error", None)
-    save_pending_hooks(root, data)
-    print("ran ldconfig")
 
 
 def command_hooks_apply(args: argparse.Namespace) -> None:

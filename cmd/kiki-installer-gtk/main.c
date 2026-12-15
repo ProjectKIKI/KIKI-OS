@@ -1644,7 +1644,7 @@ static void activate(GtkApplication *application, gpointer data) {
 
 int main(int argc, char **argv) {
     g_autoptr(GtkApplication) application = gtk_application_new(
-        "io.kiki.Installer", G_APPLICATION_FLAGS_NONE);
+        "io.kiki.Installer", G_APPLICATION_DEFAULT_FLAGS);
     g_signal_connect(application, "activate", G_CALLBACK(activate), NULL);
     return g_application_run(G_APPLICATION(application), argc, argv);
 }
