@@ -1,3 +1,11 @@
+# KIKI OS v1.3 LTS 홈페이지 안내
+
+현재 소식은 [업데이트 뉴스](../NEWS.md), 지원 기간은 [버전 정책](../VERSIONS.md), 다음 공개 조건은 [릴리즈 계획](../RELEASE_PLAN.md)을 참고하세요.
+
+## 과거 홈페이지 기획 기록
+
+아래는 정식 공개 전의 기획안입니다.
+
 # KIKI OS 홈페이지 콘텐츠 기준
 
 이 문서는 `dustbox.kr/kiki-os/` 하위 페이지와 추후 독립 KIKI OS 사이트에 반영할
@@ -40,7 +48,7 @@ Stage 3에서는 AI가 제안한 명령을 사용자가 검토·승인하는 로
 - 부제: `첫 부팅부터 Kubernetes 노드와 AI 관리까지.`
 - 설명: 새 머신을 Kubernetes 부트스트랩/컨트롤/컴퓨트 노드로 구성하는 OS
 - 배지: `Stage 3 개발 중`, `CLI / TUI / GTK`, `Ed25519`, `llama.cpp / GGUF`, `x86_64`
-- 주요 링크: [`stage3` 소스](https://git.vlab.dustbox.kr/dustbox/kiki-os/src/branch/stage3), `개발 상태`, `다운로드 안내`
+- 주요 링크: [`v1.x` 소스](https://git.vlab.dustbox.kr/dustbox/kiki-os/src/branch/v1.x), `개발 상태`, `다운로드 안내`
 
 다운로드 버튼은 안정 릴리스 정책이 확정되기 전까지 보조 행동 버튼으로 둔다.
 
@@ -132,7 +140,7 @@ kiki-agent와 kiki-kubeadm은 첫 부팅을 Kubernetes 노드 등록 흐름으�
 홈페이지에는 검증 범위를 분리해서 표시한다.
 
 - 이전 기준선: `stage2-v2` (2026-07-01 동결). 현재 개발 라인은 `stage3-v3`이다.
-- 소스: [`stage3` 브랜치](https://git.vlab.dustbox.kr/dustbox/kiki-os/src/branch/stage3)에 개발 소스와 공개 서명 메타데이터를 올렸다. ISO, `.ki2` 바이너리, 서명 개인키는 Git에 없다.
+- 소스: [`v1.x` 브랜치](https://git.vlab.dustbox.kr/dustbox/kiki-os/src/branch/v1.x)에 개발 소스와 공개 서명 메타데이터를 올렸다. ISO, `.ki2` 바이너리, 서명 개인키는 Git에 없다.
 - 패키지: 현재 선택한 x86_64 `.ki2` 116개의 SHA-256을 확인했다. Ed25519 서명 메타데이터가 저장소 인덱스의 해시를 고정하고, 인덱스가 패키지별 해시를 고정한다. 개별 `.ki2` 서명 파일을 만들었다는 뜻은 아니다.
 - 커널과 헤더: `6.1.187` 고정.
 - 개발용 설치 ISO: `kiki-stage3-v3-installer-x86_64-20260928-r18.iso` (4,154,300,416바이트, SHA-256 `19F586ED695BB9CA10FF8230819BB16883281F0674120A7F3BE981BBAC462BBC`). ISO 내부 manifest, 패키지 116개, 저장소 서명을 읽어 확인했다.

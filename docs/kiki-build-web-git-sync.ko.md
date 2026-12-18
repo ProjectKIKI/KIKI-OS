@@ -4,7 +4,7 @@ Git 서버의 변경을 빌드에 사용하되 기존 후보 작업본·설치�
 그대로 유지한다. Git 설정은 서버 관리자만 실행 환경에서 지정한다.
 
 - `KIKI_GIT_URL=https://git.vlab.dustbox.kr/dustbox/kiki-os.git`
-- `KIKI_GIT_BRANCH=stage3`
+- `KIKI_GIT_BRANCH=v1.x`
 - 동등한 CLI 옵션: `--git-url`, `--git-branch`
 - 저장 경로: `<artifact-root>/git/`의 bare 저장소·커밋별 tar 아카이브·SHA-256·이력
 - 웹 화면: `/git`, 상태 API: `/api/git`, 가져오기: `POST /git/sync`

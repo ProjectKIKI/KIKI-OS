@@ -60,7 +60,7 @@ class CiConfig:
     toolchain_id: str
     publish_dir: Path
     git_url: str | None = None
-    git_branch: str = "stage3"
+    git_branch: str = "v1.x"
 
 
 @dataclass(frozen=True)
@@ -2140,7 +2140,7 @@ def add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--repo-root", type=Path, default=default_repo_root())
     parser.add_argument("--artifact-root", type=Path, default=None)
     parser.add_argument("--git-url", default=os.environ.get("KIKI_GIT_URL"))
-    parser.add_argument("--git-branch", default=os.environ.get("KIKI_GIT_BRANCH", "stage3"))
+    parser.add_argument("--git-branch", default=os.environ.get("KIKI_GIT_BRANCH", "v1.x"))
     parser.add_argument("--arch", default="x86_64")
     parser.add_argument("--jobs", type=int, default=None)
     parser.add_argument("--toolchain-id", default=os.environ.get("KIKI_TOOLCHAIN_ID", DEFAULT_TOOLCHAIN_ID))

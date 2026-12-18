@@ -1,19 +1,27 @@
-# KIKI OS
+# KIKI OS v1.3 LTS
 
-## 현재 안정 버전 · KIKI OS v1.3 LTS
+**현재 안정 계열 · v1.3 LTS**　|　**유지보수 브랜치 · `v1.x`**
 
-**공식 릴리즈는 `v1.3.0`입니다.** 안정 채널은 2026년 11월 25일부터
+[업데이트 뉴스](NEWS.md) · [버전 정책](VERSIONS.md) · [릴리즈 계획](RELEASE_PLAN.md) · [아키텍처](ARCHITECTURE.md)
+
+![GNOME Wayland에서 실행한 KIKI 운영 콘솔](docs/images/v13/desktop.png)
+
+**2026.12.18**　Minimal·GNOME 설치와 KI2 58 업데이트, Hyper-V 체크포인트 복구를 검증했습니다. 오프라인 부팅 문제를 보완 중이며 새 ISO는 공개 전입니다. [검증 결과와 스크린샷](NEWS.md)
+
+## 다운로드와 지원
+
+기본 설치 매체는 **v1.3.0**이며 [v1.3.1 인스톨러](https://github.com/ProjectKIKI/KIKI-OS/releases/tag/v1.3.1-installer-416e632)는 별도 공개했습니다. 안정 채널은 2026년 11월 25일부터
 2028년 11월 25일까지 24개월간 지원합니다.
 
-- [공식 홈페이지](https://www.kikios.kr/)
-- [Stage 1~3 → R1 웹 로드맵](https://www.kikios.kr/#roadmap)
-- [공식 다운로드 안내](https://www.kikios.kr/#download) · [GitHub 릴리즈 및 검증 파일](https://github.com/ProjectKIKI/KIKI-OS/releases/tag/v1.3.0)
+- [공식 홈페이지](https://www.dustbox.kr/kiki-os/)
+- [Stage 1~3 → R1 웹 로드맵](https://www.dustbox.kr/kiki-os/#roadmap)
+- [공식 다운로드 안내](https://www.dustbox.kr/kiki-os/#download) · [GitHub 릴리즈 및 검증 파일](https://github.com/ProjectKIKI/KIKI-OS/releases/tag/v1.3.0)
 - [Netinstall 평가 후보 사용 방법과 재시험 기록](docs/kiki-netinstall-candidate.ko.md)
 - [GNOME 설치 ISO](https://github.com/ProjectKIKI/KIKI-OS/releases/download/v1.3.0/kiki-os-1.3.0-gnome.iso) · [Minimal 설치 ISO](https://github.com/ProjectKIKI/KIKI-OS/releases/download/v1.3.0/kiki-os-1.3.0-minimal.iso) · [오프라인 업데이트 ISO](https://github.com/ProjectKIKI/KIKI-OS/releases/download/v1.3.0/kiki-os-1.3.0-update.iso)
 - [KIKI Build 웹 콘솔](https://cloud-7-3b778824-09936d.lab.terminal-lab.kr/) · 로그인 필요
 
 Stage 1~3은 개발 이력이며 웹 로드맵의 R1은 v1.3 LTS 정식 공개 시점입니다.
-[Gitea `stage3`](https://git.vlab.dustbox.kr/dustbox/kiki-os/src/branch/stage3)는 개발 브랜치로 유지합니다.
+[Gitea `v1.x`](https://git.vlab.dustbox.kr/dustbox/kiki-os/src/branch/v1.x)와 [GitHub `v1.x`](https://github.com/ProjectKIKI/KIKI-OS/tree/v1.x)에서 1.x를 관리합니다.
 
 ![KIKI · 키키 로고](assets/brand/kikios-kiki-wordmark-v1.png)
 
@@ -72,10 +80,12 @@ bash distro/builders/stage3-local-build.sh check
 
 ## 개발 환경 및 진행 상황
 
+[사용 매뉴얼](deploy/kikios-site/manual/index.html) · [빌드 콘솔 로그인](https://cloud-7-3b778824-09936d.lab.terminal-lab.kr/login)
+
 ### 빌드 서버와 Git 연동 (2026-10-27)
 
 별도 Rocky Linux 9 빌드 서버의 rootless Podman 환경에서 패키지·커널 빌드와
-릴리즈별 ISO 보관을 운영합니다. Git 전송은 Gitea `stage3`의 HTTPS만 사용합니다.
+릴리즈별 ISO 보관을 운영합니다. Git 전송은 Gitea `v1.x`의 HTTPS만 사용합니다.
 기본 패키지·커널 빌드는 실행 직전에 최신 커밋을 가져와 고정하고, 해당 커밋의
 명세·설정·패치·빌드 도구를 작업별 경로에서 실행합니다. 재시도는 실제 사용한
 커밋을 유지합니다. [Git 빌드 사용 방법](docs/kiki-build-web-git-sync.ko.md)을 확인하세요.
@@ -90,9 +100,9 @@ SHA 검사가 실제 VM 설치·커널 부팅·GNOME 로그인 검증을 대신�
 - [x] systemd로 PID 1을 넘기는 단순 init 경로
 - [X] systemd-initramfs 구현
 - [X] 원격 패키지 저장소 HTTP/HTTPS 구현
-- [ ] 엑스 윈도우 구성
-- [ ] AI 및 LLM 서비스 통합
-- [ ] 엑스 윈도우 서버 관리자 도구
+- [X] GNOME·GDM·Wayland 데스크톱 및 KIKI 운영 콘솔
+- [X] 로컬·원격 AI 콘솔 후보 검증
+- [ ] Minimal 오프라인 대기 정책 보완 및 KI2 장애 복구 검증
 
 
 ## 저장소

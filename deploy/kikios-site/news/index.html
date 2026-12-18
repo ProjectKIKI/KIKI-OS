@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KIKI OS v1.3 LTS · 12월 업데이트 소식</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f8fb;color:#14223c;font:17px/1.8 system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+header{background:#101f38;color:white}header div,main{width:min(92%,960px);margin:auto}header div,nav{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+header div{padding:18px 0}header a{color:white;text-decoration:none}header img{width:114px;display:block;background:#fff;border-radius:6px;padding:6px}
+main{padding:48px 0}time{font-size:15px;color:#52627a}h1{font-size:clamp(28px,4vw,46px);line-height:1.25;letter-spacing:-.04em;margin:14px 0}h2{margin:36px 0 6px;font-size:24px}
+p{margin:10px 0 16px}aside{background:#fff4bd;border-left:5px solid #ffca06;padding:14px 18px;margin:24px 0}
+section{display:grid;grid-template-columns:1fr 1fr;gap:20px}figure{margin:0}figure img{width:100%;display:block;border:1px solid #d1d9e4;border-radius:10px}figcaption{font-size:15px;color:#42546d;padding-top:6px}
+nav{justify-content:flex-start;border-top:1px solid #c7d0dd;padding-top:20px;margin-top:32px}main a{color:#154c93;text-underline-offset:4px}
+@media(max-width:700px){section{grid-template-columns:1fr}main{padding:28px 0}}
+</style>
+</head>
+<body>
+<header><div><a href="/kiki-os/"><img src="/kiki-os/assets/kikios-kiki-wordmark-v1.png" alt="KIKI OS 홈"></a><a href="/kiki-os/#download">안정판 다운로드 ↗</a></div></header>
+<main>
+<time datetime="2026-12-18">2026년 12월 18일</time> · 업데이트 소식
+<h1>v1.3 LTS, 오프라인 설치부터 복구까지</h1>
+<p>네트워크를 연결하지 않고 Minimal과 GNOME을 설치했습니다. 기존 서버에는 업데이트 ISO를 적용한 뒤 이전 상태로 복원해 SSH 접속과 패키지 기록을 확인했습니다.</p>
+<aside><strong>현재 안정 계열은 v1.3 LTS입니다.</strong> 2028년 11월 25일까지 지원합니다. 이번에 검증한 KI2 58 통합 ISO는 아직 공개 전입니다.</aside>
+<section aria-label="Hyper-V에서 확인한 실제 설치 화면">
+<figure><a href="desktop.png"><img src="desktop.png" width="640" style="height:auto" alt="GNOME 데스크톱에서 열린 KIKI 운영 콘솔"></a><figcaption>GNOME · 219개 설치 후 Wayland 로그인</figcaption></figure>
+<figure><a href="minimal.png"><img src="minimal.png" width="640" style="height:auto" alt="Minimal 기본 패키지 57개 설치 완료"></a><figcaption>Minimal · 기본 시스템 설치 완료</figcaption></figure>
+</section>
+<h2>기존 서버에서는 무엇이 바뀌나요?</h2>
+<p>이번 후보에는 ki2ctl 58, firewalld 13, kiki-minimal-security 4가 들어갑니다. 구형 매체에서 그룹을 추가해도 더 최신인 설치 패키지를 유지하고, 서버 부팅 시 방화벽과 시간 동기화를 시작합니다.</p>
+<p>Hyper-V에서 업데이트 전후 SSH 호스트 키가 같았고, 임시로 허용한 포트를 다시 차단했습니다. 체크포인트 복원 후에는 패키지 DB 해시까지 이전과 일치했습니다.</p>
+<h2>다음 공개 전 확인할 사항</h2>
+<p>Minimal은 오프라인에서도 로그인할 수 있지만 네트워크 대기 서비스가 실패로 표시됩니다. 이 동작을 개선하고 가상 머신 체크포인트 없이 KI2가 직접 복구할 수 있는지 검증할 예정입니다.</p>
+<p>Stage 1~3은 개발 이력입니다. 앞으로 1.x 유지보수 소스와 변경 기록은 <strong>v1.x</strong> 브랜치에서 확인할 수 있습니다.</p>
+<nav aria-label="프로젝트 문서">
+<a href="https://github.com/ProjectKIKI/KIKI-OS/blob/v1.x/RELEASE_PLAN.md">릴리즈 계획</a>
+<a href="https://github.com/ProjectKIKI/KIKI-OS/blob/v1.x/VERSIONS.md">버전 정책</a>
+<a href="https://github.com/ProjectKIKI/KIKI-OS/blob/v1.x/ARCHITECTURE.md">아키텍처</a>
+<a href="https://git.vlab.dustbox.kr/dustbox/kiki-os/src/branch/v1.x">Gitea 소스</a>
+</nav>
+</main></body></html>
