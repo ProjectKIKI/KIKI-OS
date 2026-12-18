@@ -955,7 +955,7 @@ LDFLAGS = "--sysroot=${KI2_SYSROOT} -B${KI2_SYSROOT}/usr/lib64/ -B${KI2_SYSROOT}
 [[recipe]]
 name = "ki2ctl"
 version = "0.1.0"
-release = 57
+release = 58
 summary = "KIKI HTTP package and package-group manager"
 license = "GPL-3.0-or-later"
 tier = "kiki"

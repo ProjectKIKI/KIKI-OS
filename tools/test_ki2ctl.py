@@ -24,6 +24,65 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
 
 
 class Ki2CtlTests(unittest.TestCase):
+    def test_old_group_dependency_preserves_newer_release_and_ownership(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, root = Path(tmp) / "repo", Path(tmp) / "target"
+            old, new, app = [repo / "packages" / (n + ".ki2") for n in ("old", "new", "app")]
+            write_ki2_package(old, name="lib", release="2", dependencies=[], files={"rootfs/usr/bin/lib": b"old"})
+            write_ki2_package(new, name="lib", release="10", dependencies=[], files={"rootfs/usr/bin/lib": b"new", "rootfs/usr/bin/extra": b"x"})
+            write_ki2_package(app, name="app", dependencies=["lib"], files={"rootfs/usr/bin/app": b"app"})
+            index = repo / "repo/index.x86_64.json"
+            write_index(index, [new])
+            self.run_ki2ctl(root, "repo", "set", str(repo))
+            self.run_ki2ctl(root, "update")
+            self.run_ki2ctl(root, "install", "lib")
+            write_index(index, [old, app])
+            self.run_ki2ctl(root, "update")
+            group = repo / "groups.json"
+            write_group_catalog(group, "test-app", mandatory=["app"])
+            self.run_ki2ctl(root, "--group-file", str(group), "group", "install", "test-app")
+            record = json.loads((root / "var/lib/ki2/installed.json").read_text())["packages"]["lib"]
+            self.assertEqual(record["release"], "10")
+            self.assertIn("/usr/bin/extra", record["files"])
+            self.assertIn("group:test-app", record["reasons"])
+            self.assertEqual((root / "usr/bin/lib").read_bytes(), b"new")
+            failure = self.run_ki2ctl_failure(root, "install", "--reinstall", "lib")
+            self.assertIn("refusing downgrade", failure.stderr)
+
+    def test_recover_exact_legacy_dropin_and_reject_modified_or_linked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, root = Path(tmp) / "repo", Path(tmp) / "target"
+            name = "kiki-minimal-security"
+            path = "usr/lib/systemd/system/chronyd.service.d/40-kiki-server.conf"
+            target = root / path
+            index = repo / "repo/index.x86_64.json"
+            self.run_ki2ctl(root, "repo", "set", str(repo))
+            for release in ("3", "4"):
+                pkg = repo / "packages" / (release + ".ki2")
+                files = {"rootfs/usr/bin/helper": b"x"}
+                if release == "4":
+                    files["rootfs/" + path] = b"default"
+                write_ki2_package(pkg, name=name, version="1.0.0", release=release, dependencies=[], files=files)
+                write_index(index, [pkg])
+                self.run_ki2ctl(root, "update")
+                if release == "3":
+                    self.run_ki2ctl(root, "install", name)
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"changed")
+            self.assertIn("unowned", self.run_ki2ctl_failure(root, "upgrade", name).stderr)
+            self.assertEqual(target.read_bytes(), b"changed")
+            target.write_bytes(b"default")
+            target.chmod(0o644)
+            other = root / "other"
+            target.rename(other)
+            target.symlink_to(other)
+            self.assertIn("unowned", self.run_ki2ctl_failure(root, "upgrade", name).stderr)
+            target.unlink()
+            other.rename(target)
+            self.run_ki2ctl(root, "upgrade", name)
+            record = json.loads((root / "var/lib/ki2/installed.json").read_text())["packages"][name]
+            self.assertIn("/" + path, record["files"])
+
     def test_development_catalog_includes_c_toolchain(self):
         catalog = SCRIPT.parents[1] / "share/ki2/package-groups.json"
         groups = json.loads(catalog.read_text(encoding="utf-8"))["groups"]

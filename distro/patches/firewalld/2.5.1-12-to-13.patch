@@ -1,0 +1,10 @@
+--- a/usr/lib/python3.12/site-packages/firewall/core/nftables.py
++++ b/usr/lib/python3.12/site-packages/firewall/core/nftables.py
+@@ -755,6 +755,7 @@
+                             "type": "filter",
+                             "hook": "%s" % IPTABLES_TO_NFT_HOOK["filter"][chain][0],
+                             "prio": IPTABLES_TO_NFT_HOOK["filter"][chain][1],
++                            **({"policy": "drop"} if chain == "INPUT" else {}),
+                         }
+                     }
+                 }

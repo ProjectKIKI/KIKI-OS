@@ -176,7 +176,6 @@
       ],
       "services": {
         "enable": [
-          "nftables.service",
           "firewalld.service",
           "chronyd.service"
         ]

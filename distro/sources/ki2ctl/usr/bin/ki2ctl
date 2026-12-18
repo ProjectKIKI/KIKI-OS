@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -563,11 +564,8 @@ def package_sort_key(pkg: dict[str, Any]) -> tuple[Any, ...]:
 
 
 def installed_sort_key(pkg: dict[str, Any]) -> tuple[Any, ...]:
-    return (
-        natural_key(pkg.get("version", "")),
-        natural_key(pkg.get("release", "")),
-        str(pkg.get("file", "")),
-    )
+    # Filenames break ties between repository entries, not installed versions.
+    return package_sort_key(pkg)[:2]
 
 
 def package_catalog(indexes: list[tuple[Repo, dict[str, Any]]]) -> dict[str, tuple[Repo, dict[str, Any]]]:
@@ -908,6 +906,26 @@ def reverse_dependency_blocks(packages: dict[str, Any], removing: set[str]) -> l
     return blocks
 
 
+def recover_server_dropin(root, db, pkg, package_path, path, target):
+    """Only recover unchanged files left by the 4 -> 3 group regression."""
+    name = "kiki-minimal-security"
+    previous = db.get("packages", {}).get(name, {})
+    if (pkg.get("name") != name or package_version_label(previous) != "1.0.0-3"
+            or package_version_label(pkg) != "1.0.0-4"
+            or path not in {f"/usr/lib/systemd/system/{unit}.service.d/40-kiki-server.conf"
+                            for unit in ("chronyd", "firewalld", "nftables")}):
+        return False
+    info = target.lstat()
+    if (target != root.resolve() / path.lstrip("/") or not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1 or info.st_uid != os.geteuid()
+            or info.st_gid != os.getegid() or stat.S_IMODE(info.st_mode) != 0o644):
+        return False
+    with tarfile.open(package_path, "r:gz") as archive:
+        member = archive.getmember("rootfs" + path)
+        return (member.isfile() and member.mode == 0o644 and info.st_size == member.size
+                and file_sha256(target) == bytes_sha256(archive.extractfile(member).read()))
+
+
 def detect_file_conflicts(root: Path, db: dict[str, Any], planned: list[tuple[Repo, dict[str, Any], Path]]) -> list[str]:
     owners = file_owner_sets(db)
     planned_owners: dict[str, str] = {}
@@ -939,6 +957,8 @@ def detect_file_conflicts(root: Path, db: dict[str, Any], planned: list[tuple[Re
                 conflicts.append(f"{path}: owned by installed package {', '.join(conflicting_owners)}, cannot install {package_name}")
             elif not existing_owners:
                 if kind == "dir" and target.is_dir() and not target.is_symlink():
+                    continue
+                if kind == "file" and recover_server_dropin(root, db, pkg, package_path, path, target):
                     continue
                 conflicts.append(f"{path}: existing unowned path would be overwritten by {package_name}")
     return conflicts
@@ -1137,6 +1157,13 @@ def execute_install_plan(
     planned: list[tuple[Repo, dict[str, Any], Path]] = []
     skipped_reasons: list[tuple[str, list[str]]] = []
     for repo, pkg in plan:
+        current = db_before.get("packages", {}).get(pkg["name"])
+        if current and installed_sort_key(current) > installed_sort_key(pkg):
+            if getattr(args, "offline_apply", False) or getattr(args, "reinstall", False):
+                raise Ki2CtlError("refusing downgrade: " + pkg["name"])
+            skipped_reasons.append((pkg["name"], reasons_by_package.get(pkg["name"], [])))
+            print(f"keeping newer {pkg['name']} {package_version_label(current)}")
+            continue
         if skip_current and not getattr(args, "reinstall", False) and installed_matches(args.root, pkg):
             package_name = str(pkg.get("name", ""))
             skipped_reasons.append((package_name, reasons_by_package.get(package_name, [])))
@@ -1351,12 +1378,13 @@ def record_group_install(
     *,
     with_optional: bool,
 ) -> None:
-    # Enable only the selected guest integration, never inherited server units.
-    guest_units = {
+    # Only directly selected profiles may activate their service allowlist.
+    profile_units = {
+        "server": ("firewalld.service", "chronyd.service"),
         "vm-kvm": ("qemu-guest-agent.service",),
         "vm-hyperv": ("hv-kvp-daemon.service", "hv-vss-daemon.service"),
     }
-    units = [unit for unit in guest_units.get(group_id, ())
+    units = [unit for unit in profile_units.get(group_id, ())
              if unit in services and unit not in disabled_services]
     if units:
         command = ["systemctl"]
@@ -1365,7 +1393,7 @@ def record_group_install(
         try:
             subprocess.run([*command, "enable", *units], check=True, timeout=60)
         except (OSError, subprocess.SubprocessError) as exc:
-            raise Ki2CtlError(f"{group_id}: guest service enable failed: {exc}") from exc
+            raise Ki2CtlError(f"{group_id}: service enable failed: {exc}") from exc
     db = load_installed(root)
     db.setdefault("groups", {})[group_id] = {
         "id": group_id,
@@ -1604,7 +1632,7 @@ def command_upgrade(args: argparse.Namespace) -> None:
             raise Ki2CtlError(f"package not found in repositories: {name}")
         _repo, latest = catalog[name]
         current = installed[name]
-        if package_sort_key(latest) > installed_sort_key(current):
+        if installed_sort_key(latest) > installed_sort_key(current):
             roots.append(name)
     if not roots:
         print("no upgrades available")
@@ -1634,13 +1662,13 @@ def command_offline_stage(args: argparse.Namespace) -> None:
     index,payload=fetch_repo_index_payload(repo,args.arch)
     if bytes_sha256(payload)!=metadata.get('index',{}).get('sha256'):raise Ki2CtlError('signed index hash mismatch')
     installed=load_installed(args.root).get('packages',{});catalog=package_catalog([(repo,index)])
-    roots=args.names or [n for n,r in installed.items() if n in catalog and package_sort_key(catalog[n][1])>installed_sort_key(r)]
+    roots=args.names or [n for n,r in installed.items() if n in catalog and installed_sort_key(catalog[n][1])>installed_sort_key(r)]
     if not roots:print('no upgrades available');return
     for n in roots:
-        if n not in installed or n not in catalog or package_sort_key(catalog[n][1])<=installed_sort_key(installed[n]):raise Ki2CtlError('update must advance an installed package: '+n)
+        if n not in installed or n not in catalog or installed_sort_key(catalog[n][1])<=installed_sort_key(installed[n]):raise Ki2CtlError('update must advance an installed package: '+n)
     plan=resolve_packages(catalog,roots)
     # A dependency may not silently replace a newer installed version with an older baseline.
-    if any(p['name'] in installed and package_sort_key(p)<installed_sort_key(installed[p['name']]) for _,p in plan):raise Ki2CtlError('offline plan would downgrade an installed dependency')
+    if any(p['name'] in installed and installed_sort_key(p)<installed_sort_key(installed[p['name']]) for _,p in plan):raise Ki2CtlError('offline plan would downgrade an installed dependency')
     needed=sum(int(p.get('size',0)) for _,p in plan if not installed_matches(args.root,p))*3+256*1024*1024
     if shutil.disk_usage('/var/lib/ki2').free<needed:raise Ki2CtlError('insufficient disk space for download, staging and transaction backups')
     subprocess.run(['systemctl','add-wants','system-update.target','ki2-offline-update.service'],check=True)

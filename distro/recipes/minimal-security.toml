@@ -1,7 +1,7 @@
 [[recipe]]
 name = "kiki-minimal-security"
 version = "1.0.0"
-release = 1
+release = 4
 summary = "Minimal boot defaults for SSH host keys, time sync and input filtering"
 license = "GPL-3.0-or-later"
 tier = "base"
