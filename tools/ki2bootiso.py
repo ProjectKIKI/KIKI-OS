@@ -3079,6 +3079,20 @@ static int enable_default_systemd_units(void) {
     ok &= required_unit_symlink("/usr/lib/systemd/system/systemd-networkd.service", "/mnt/target/etc/systemd/system/multi-user.target.wants/systemd-networkd.service");
     ok &= required_unit_symlink("/usr/lib/systemd/system/systemd-networkd.socket", "/mnt/target/etc/systemd/system/sockets.target.wants/systemd-networkd.socket");
     ok &= required_unit_symlink("/usr/lib/systemd/system/systemd-network-generator.service", "/mnt/target/etc/systemd/system/sysinit.target.wants/systemd-network-generator.service");
+    /* Wait for IPv4 only with carrier. Keep networkd active for hotplug. */
+    mkdir_p("/mnt/target/etc/systemd/system/systemd-networkd-wait-online.service.d", 0755);
+    ok &= write_text_file("/mnt/target/etc/systemd/system/systemd-networkd-wait-online.service.d/30-kiki-carrier.conf",
+        "[Service]\nExecCondition=/bin/sh /etc/systemd/network/kiki-check-carrier.sh\n");
+    mkdir_p("/mnt/target/etc/systemd/network", 0755);
+    ok &= write_text_file("/mnt/target/etc/systemd/network/kiki-check-carrier.sh",
+        "for delay in 1 1 1 0; do\n"
+        "  for link in /sys/class/net/*; do\n"
+        "    case \"$link\" in */lo) continue ;; esac\n"
+        "    if read -r carrier 2>/dev/null < \"$link/carrier\" && [ \"$carrier\" = 1 ]; then exit 0; fi\n"
+        "  done\n"
+        "  if [ \"$delay\" = 1 ]; then sleep 1 || exit 255; fi\n"
+        "done\n"
+        "exit 1\n");
     ok &= required_unit_symlink("/usr/lib/systemd/system/systemd-networkd-wait-online.service", "/mnt/target/etc/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service");
     ok &= required_unit_symlink("/usr/lib/systemd/system/systemd-resolved.service", "/mnt/target/etc/systemd/system/sysinit.target.wants/systemd-resolved.service");
     ok &= required_unit_symlink("/etc/systemd/system/kiki-boot-prepare.service", "/mnt/target/etc/systemd/system/sysinit.target.wants/kiki-boot-prepare.service");

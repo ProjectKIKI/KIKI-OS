@@ -9,6 +9,27 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BootServiceTests(unittest.TestCase):
+    def test_installed_carrier_gate(self):
+        import ast
+        import shutil
+        import subprocess
+        if not shutil.which('sh'):
+            self.skipTest('requires a POSIX shell')
+        source = (ROOT / 'tools/ki2bootiso.py').read_text()
+        self.assertIn('ExecCondition=/bin/sh /etc/systemd/network/kiki-check-carrier.sh', source)
+        body = source.split('kiki-check-carrier.sh",', 1)[1].split('");', 1)[0]
+        script = ast.literal_eval('(' + body + '")')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for nic in ('lo', 'eth0'):
+                (root / nic).mkdir()
+            (root / 'lo/carrier').write_text('1\n')
+            script = script.replace('/sys/class/net/', './').replace('sleep 1', 'true')
+            for value, status in [(None, 1), ('0', 1), ('1', 0)]:
+                if value is not None:
+                    (root / 'eth0/carrier').write_text(value + '\n')
+                self.assertEqual(subprocess.run(['sh', '-c', script], cwd=root).returncode, status)
+
     def test_dnssec_compatibility_default_in_base_and_installer(self):
         base = (ROOT / 'distro/sources/base-files/etc/systemd/resolved.conf').read_text()
         installer = (ROOT / 'tools/ki2bootiso.py').read_text()
