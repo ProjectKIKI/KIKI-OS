@@ -17,6 +17,50 @@ import ki2bootiso
 
 
 class Ki2BootIsoTests(unittest.TestCase):
+    def test_cli_ai_media_requirements(self):
+        gcc = shutil.which("gcc")
+        if not gcc:
+            self.skipTest("gcc required")
+        source = ki2bootiso.INIT_C
+        start = source.index("static int check_ai_packages(")
+        stop = source.index("static int ensure_selected_ai_packages(", start)
+        harness = r"""
+#include <string.h>
+#define kstrcmp strcmp
+static void say(const char *message) {}
+static int package_exists_in_index(const char *index, const char *pkg) {
+    return strstr(index, pkg) != NULL;
+}
+""" + source[start:stop] + r"""
+int main(void) {
+    return !check_ai_packages("", "off") ||
+           check_ai_packages("", "local") ||
+           check_ai_packages("kiki-ai-console", "remote") ||
+           !check_ai_packages("kiki-ai-console kiki-kmscon", "remote") ||
+           check_ai_packages("kiki-ai-console kiki-kmscon", "local") ||
+           !check_ai_packages("kiki-ai-console kiki-kmscon llama-cpp", "local");
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "ai-check"
+            subprocess.run([gcc, "-x", "c", "-", "-o", str(exe)],
+                           input=harness, text=True, check=True)
+            subprocess.run([str(exe)], check=True)
+
+    def test_password_storage_check_rejects_wrong_format(self):
+        import ast
+        source = ki2bootiso.INIT_C
+        script = source.split('char *verify[] = {"/bin/sh", "-c",', 1)[1]
+        script = ast.literal_eval("(" + script.split(',\n        "verify-password-format"', 1)[0] + ")")
+        self.assertIn("done < /etc/shadow", script)
+        script = script.replace("done < /etc/shadow", "done")
+        for entry, expected in [("admin:$6$salt$fixture:", 0), ("admin:old-format:", 1),
+                                ("other:$6$salt$fixture:", 1), ("admin:!:", 1), ("", 1)]:
+            result = subprocess.run(["sh", "-c", script, "verify", "admin"],
+                                    input=entry + "\n", text=True, capture_output=True)
+            self.assertEqual(result.returncode, expected)
+            self.assertEqual(result.stdout, "")
+
     def test_installed_handoff_moves_root_before_exec_and_stops_on_failure(self):
         gcc=shutil.which('gcc')
         if not gcc:self.skipTest('gcc required')

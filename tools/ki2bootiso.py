@@ -1675,7 +1675,7 @@ static char selected_container_runtime[32] = "none";
 static char selected_locale[64] = "ko_KR.UTF-8";
 static char selected_keymap[32] = "kr";
 static char selected_timezone[64] = "Asia/Seoul";
-static char selected_ai_mode[16] = "local";
+static char selected_ai_mode[16] = "off";
 static char selected_ai_endpoint[256] = "http://127.0.0.1:8080/v1/chat/completions";
 static char selected_ai_model[64] = "kiki-ops";
 
@@ -2285,13 +2285,13 @@ static int ensure_selected_profile_packages(const char *index_path) {
     return 1;
 }
 
-static int ensure_selected_ai_packages(const char *index_path) {
-    if (kstrcmp(selected_ai_mode, "off") == 0) {
+static int check_ai_packages(const char *index_path, const char *mode) {
+    if (kstrcmp(mode, "off") == 0) {
         return 1;
     }
     const char *const local_packages[] = {"kiki-ai-console", "kiki-kmscon", "llama-cpp", NULL};
     const char *const remote_packages[] = {"kiki-ai-console", "kiki-kmscon", NULL};
-    const char *const *required = kstrcmp(selected_ai_mode, "local") == 0 ? local_packages : remote_packages;
+    const char *const *required = kstrcmp(mode, "local") == 0 ? local_packages : remote_packages;
     for (int i = 0; required[i]; i++) {
         if (!package_exists_in_index(index_path, required[i])) {
             say("Required AI package missing from repository index: ");
@@ -2299,8 +2299,13 @@ static int ensure_selected_ai_packages(const char *index_path) {
             say("\n");
             return 0;
         }
-        selected_add(required[i]);
     }
+    return 1;
+}
+
+static int ensure_selected_ai_packages(const char *index_path) {
+    if (!check_ai_packages(index_path, selected_ai_mode)) return 0;
+    apply_ai_to_selected_packages();
     return 1;
 }
 
@@ -2417,11 +2422,21 @@ static void ai_menu(void) {
     say("1) Local CPU llama.cpp model (tty1 AI, tty2 recovery shell)\n");
     say("2) Remote OpenAI-compatible endpoint (tty1 AI, tty2 recovery shell)\n");
     say("3) Disable AI console (tty1 and tty2 login shells)\n");
-    say("\nSelect [1]: ");
+    say("\nSelect [3]: ");
     if (read_line(choice, sizeof(choice)) != 0) {
         return;
     }
-    if (!choice[0] || kstrcmp(choice, "1") == 0) {
+    if (!choice[0]) copy_string(choice, sizeof(choice), "3");
+    if (!kstrcmp(choice, "1") || !kstrcmp(choice, "2")) {
+        char index[384] = {0};
+        if (!find_package_index_path(index, sizeof(index)) ||
+            !check_ai_packages(index, !kstrcmp(choice, "1") ? "local" : "remote")) {
+            say("AI unavailable on this media. Keeping previous selection.\n");
+            tui_wait();
+            return;
+        }
+    }
+    if (kstrcmp(choice, "1") == 0) {
         copy_string(selected_ai_mode, sizeof(selected_ai_mode), "local");
         copy_string(selected_ai_endpoint, sizeof(selected_ai_endpoint), "http://127.0.0.1:8080/v1/chat/completions");
         copy_string(selected_ai_model, sizeof(selected_ai_model), "kiki-ops");
@@ -2484,12 +2499,23 @@ static void package_selection_menu(void) {
         say("9) Clear selected packages\n");
         say("10) Show selected packages\n");
         say("11) Save package selection and return\n");
+        if (package_exists_in_index(index_path, "kiki-gnome-desktop"))
+            say("12) Select GNOME desktop (offline)\n");
         say("\nSelect: ");
         if (read_line(choice, sizeof(choice)) != 0) {
             continue;
         }
         if (kstrcmp(choice, "1") == 0) {
             show_package_media();
+        } else if (kstrcmp(choice, "12") == 0) {
+            if (!package_exists_in_index(index_path, "kiki-gnome-desktop")) {
+                say("GNOME desktop is not available on this media.\n");
+                continue;
+            }
+            selected_clear();
+            if (!select_named_package_profile(index_path, "desktop-gnome", "none")) return;
+            apply_ai_to_selected_packages();
+            say("GNOME desktop selected. Choose 11 to save.\n");
         } else if (kstrcmp(choice, "2") == 0) {
             selected_clear();
             select_minimal_systemd_packages(index_path);
@@ -4019,6 +4045,15 @@ static int apply_target_account_setup(const char *target_root, const struct acco
     say("Creating admin user: ");
     say(account->admin_user);
     say("\n");
+    char *policy[] = {"/bin/sh", "-c",
+        "set -eu; mkdir -p /var/mail; "
+        "sed -i '/^[[:space:]]*ENCRYPT_METHOD[[:space:]]/d' /etc/login.defs; "
+        "printf '\\nENCRYPT_METHOD SHA512\\n' >> /etc/login.defs; "
+        "grep -qx 'ENCRYPT_METHOD SHA512' /etc/login.defs", NULL};
+    if (run_chroot_program(target_root, policy[0], policy) != 0) {
+        say("Password policy preparation failed.\n");
+        return 0;
+    }
     if (lab_account_mode) {
 #ifdef KIKI_LAB_INSTALL
         say("Writing lab default admin account directly for deterministic VM login.\n");
@@ -4039,13 +4074,6 @@ static int apply_target_account_setup(const char *target_root, const struct acco
 #endif
     }
 
-    char *policy[] = {"/bin/sh", "-c",
-        "set -eu; sed -i 's/^ENCRYPT_METHOD[[:space:]].*/ENCRYPT_METHOD SHA512/' /etc/login.defs; "
-        "grep -qx 'ENCRYPT_METHOD SHA512' /etc/login.defs; mkdir -p /var/mail", NULL};
-    if (run_chroot_program(target_root, policy[0], policy) != 0) {
-        say("Account policy preparation failed.\n");
-        return 0;
-    }
     if (run_chroot_program(target_root, "/usr/sbin/useradd", argv_useradd) != 0) {
         say("Admin user creation failed.\n");
         return 0;
@@ -4075,6 +4103,17 @@ static int apply_target_account_setup(const char *target_root, const struct acco
             say("Root password setup failed.\n");
             return 0;
         }
+    }
+
+    char *verify[] = {"/bin/sh", "-c",
+        "while IFS=: read -r name hash rest; do "
+        "if [ \"$name\" = \"$1\" ]; then case $hash in "
+        "'$6$'*) exit 0;; *) exit 1;; esac; fi; done < /etc/shadow; exit 1",
+        "verify-password-format", (char *)account->admin_user, NULL};
+    if (run_chroot_program(target_root, verify[0], verify) != 0 ||
+        (!account->lock_root && (verify[4] = "root", run_chroot_program(target_root, verify[0], verify) != 0))) {
+        say("Unexpected password storage format.\n");
+        return 0;
     }
 
     if (!write_target_sudoers(target_root)) {
@@ -4765,7 +4804,8 @@ static void run_guided_package_installer_impl(int quick_mode, int unattended_mod
             selected_set_profile(gui_request->profile);
             selected_set_runtime("none");
         } else if (!select_named_package_profile(index_path, gui_request->profile, runtime)) return;
-        selected_clear();
+        /* Keep mandatory offline profile packages even with older GTK plans. */
+        if (online) selected_clear();
         for (int i = 0; i < gui_request->package_count; i++) {
             if (!online && !package_exists_in_index(index_path, gui_request->packages[i])) {
                 say("Graphical install plan requests a package missing from the ISO repository: ");
