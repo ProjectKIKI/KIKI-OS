@@ -1,9 +1,12 @@
+import base64
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
+import shutil
 import socket
 import sqlite3
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -288,6 +291,46 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.request('POST', '/jobs', {'_csrf': csrf, 'pipeline': 'smoke'})[0], 303)
         self.assertEqual(self.hits[-1][0], '/jobs')
 
+    @unittest.skipUnless(shutil.which('openssl'), 'OpenSSL required')
+    def test_release_signing_requires_admin_and_verifies_the_exact_download(self):
+        path = '/release-signing'
+        self.assertEqual(self.request('GET', path)[0], 303)
+        _, operator = self.as_user('release-operator', 'operator')
+        self.assertEqual(self.request('GET', path)[0], 403)
+        self.assertEqual(self.request('POST', path + '/register', {'_csrf': operator['csrf']})[0], 403)
+        self.cookie = ''
+        self.login()
+        csrf = self.store.session(self.cookie.split('=', 1)[1])['csrf']
+
+        def post(action, **data):
+            return self.request('POST', path + '/' + action, {'_csrf': csrf, **data})[0]
+
+        self.assertEqual(self.request('GET', path)[0], 200)
+        key = Path(self.tmp.name) / 'test-private.pem'
+        subprocess.run(['openssl', 'genpkey', '-algorithm', 'ED25519', '-out', str(key)], check=True)
+        pem = subprocess.check_output(['openssl', 'pkey', '-in', str(key), '-pubout'], text=True)
+        self.assertEqual(post('register', label='private', pem=key.read_text()), 400)
+        self.assertEqual(post('register', label='evaluation', pem=pem), 303)
+        from ki2ci_signing import SigningStore
+        keys, _ = SigningStore(self.store.root).list_records()
+        self.assertEqual(post('request', key=keys[0]['id'], release='v1.3', commit='a'*40,
+                              checksums='b'*64+'  test.iso'), 303)
+        _, requests = SigningStore(self.store.root).list_records()
+        rid = requests[0]['id']
+        status, _, body = self.request('GET', f'{path}/{rid}/manifest.json')
+        self.assertEqual(status, 200)
+        self.assertEqual(post('approve', request=rid, confirm='yes'), 400)
+        payload = key.with_name('manifest.json')
+        payload.write_bytes(body)
+        sig = subprocess.check_output(['openssl', 'pkeyutl', '-sign', '-inkey', str(key),
+                                       '-rawin', '-in', str(payload)])
+        self.assertEqual(post('verify', request=rid, signature=base64.b64encode(bytes(64)).decode()), 400)
+        self.assertEqual(post('verify', request=rid, signature=base64.b64encode(sig).decode()), 303)
+        self.assertEqual(post('approve', request=rid, confirm='yes'), 303)
+        self.assertEqual(self.request('GET', f'{path}/{rid}/approved.json')[0], 200)
+        self.assertEqual(post('retire', key=keys[0]['id']), 303)
+        self.assertEqual(self.request('GET', f'{path}/{rid}/approved.json')[0], 400)
+
     def test_logout_revokes_cookie_and_download_access(self):
         self.login(); old = self.cookie
         csrf = self.store.session(self.cookie.split('=', 1)[1])['csrf']
@@ -302,11 +345,15 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(headers['Content-Length'], str(len(payload)))
 
     def test_theme_assets_are_available_for_login_without_exposing_worker(self):
-        for path, kind in [('/build-theme.css', 'text/css'), ('/build-theme.js', 'text/javascript')]:
+        for path, kind in [('/build-theme.css', 'text/css'), ('/build-theme.js', 'text/javascript'),
+                           ('/build-brand/wordmark.png', 'image/png'), ('/build-brand/icon.png', 'image/png')]:
             status, headers, body = self.request('GET', path)
             self.assertEqual(status, 200)
             self.assertTrue(headers['Content-Type'].startswith(kind))
             self.assertTrue(body)
+            if path.startswith('/build-brand/'):
+                from ki2ci_theme import brand_asset
+                self.assertEqual(body, brand_asset(path).read_bytes())
             self.assertEqual(self.request('GET', path, headers={'Host':'evil.test'})[0], 400)
         self.assertEqual(self.hits, [])
         self.assertEqual(self.request('GET','/ki2ci_theme.py')[0],303)

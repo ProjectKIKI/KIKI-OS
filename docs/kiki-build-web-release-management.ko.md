@@ -34,8 +34,70 @@
 
 ## 운영 배포
 
+### 릴리즈 서명
+
+관리자는 **시스템 관리 → 릴리즈 서명**에서 Ed25519 공개 키를 등록하고 지문을 대조한다. 사용을 중지한 키는 신규 요청, 서명 확인과 승인 증거 다운로드에 사용할 수 없다.
+
+릴리즈 버전, Git 커밋과 배포 파일의 SHA-256을 고정해 요청 JSON을 다운로드한다. 담당자는 조립 기록 및 실제 파일과 요청을 대조한 뒤 개인키를 보관한 환경에서 요청 JSON의 원본 바이트에 서명한다.
+
+```sh
+openssl pkeyutl -sign -inkey "$KI2_SIGNING_KEY" -rawin \
+  -in request-manifest.json -out request.sig
+openssl base64 -A -in request.sig
+```
+
+Base64 서명을 입력하면 웹이 요청에 지정한 공개 키로 검사한다. 관리자는 파일의 SHA와 인수 결과를 확인한 뒤 배포 승인 기록을 남기고 공개 키·요청·서명을 담은 승인 JSON을 다운로드할 수 있다. 승인 JSON은 출시 인계용이다. KI2 저장소 자체의 서명, 공식 ISO 재조립과 검증, 안정 채널 업로드는 [릴리즈 서명 절차](kiki-os-v1.3-lts-release-signing.ko.md)를 따른다.
+
+### 인증 컨테이너
+
 후보 코드 경로는 `/build-kikios/kiki-build/candidates/mesa-native-20261023/release-management-20261025-r1/release-code-r5`이며 실행 데이터는 기존 `release-store`를 재사용한다. 인증 이미지는 `localhost/kiki-build-auth:release-management-20261025-r3`, 소스 잠금은 같은 후보 디렉터리의 `stage-r5/source-lock.json`이다.
 
 인증 서비스는 새 `/releases` 경로를 기존 릴리즈 작업자로 전달한다. 인증·CSRF·Origin·세션 제한을 유지한다. 릴리즈의 한글 메모와 패키지 변경 목록을 위해 해당 폼 경로만 최대 128KiB를 허용하고, 필드 수 제한과 기존 로그인 폼 한도는 유지한다.
 
 배포 전 서비스 설정을 후보의 `before`에 보관한다. 기존 설치기·원본 패키지·이전 코드와 인증 상태 볼륨은 유지한다. 인증 DB 사본은 만들지 않는다. 컴파일러와 포트·보안그룹 설정을 바꾸지 않고 인증·릴리즈 웹 서비스만 교체한다. 되돌릴 때는 작업이 없는지 확인한 후 이전 코드 경로와 인증 이미지 설정을 복원한다. 새 릴리즈 파일은 지우지 않는다.
+
+## 후보 파이프라인 자동 서명 요청
+
+릴리즈 워커에 `--artifact-signing-state`(기존 서명 SQLite가 들어 있는 디렉터리)와
+`--artifact-signing-key`(활성 공개 키의 DER SHA-256 지문)를 함께 지정하면
+옵션 활성화 후 완료된 통합 파이프라인 작업이 평가용 요청을 생성한다.
+KI2와 커널 작업은 후보 메타데이터 및 SPDX 패키지 목록을 포함하고,
+ISO를 생성하는 통합 작업은 ISO SHA256SUMS도 포함한다.
+ISO 전용 통합 작업의 소스 커밋은 ISO의 빌드 명세에서 가져온다.
+
+실패한 요청은 작업에 원인과 시도 횟수를 기록하고 워커가 15초부터 지수 간격으로
+재시도한다. 성공 상태와 다운로드 산출물은 유지된다. 커밋과 키 지문, 후보 입력
+해시가 고정되며 동일 입력으로 재시도하면 기존 요청 ID를 반환한다.
+기존 완료 작업, 업그레이드 시험, Kubernetes 전용 작업은 자동 요청 대상에서 제외한다.
+후보 자동 요청은 평가용이며 서명·배포 승인·공개는 별도 단계다.
+
+### 담당자 PC와 별도 서명 서비스
+
+릴리즈 서명 화면의 통합 산출물 요청에서 요청서 SHA-256과 공개 키 지문을 확인한다.
+agent.json을 내려받고 담당자가 별도 확인한 공개 키 PEM을 사용한다. 아래 예에서
+HASH는 웹 화면에 표시된 요청서 SHA-256이다. 키 옵션을 생략하면 기존 공식 공개 키를 사용한다.
+
+```powershell
+python tools/ki2sign_agent.py .\agent.json --artifact-manifest-sha256 HASH --artifact-public-key .\trusted.pub.pem --review
+python tools/ki2sign_agent.py .\agent.json --artifact-manifest-sha256 HASH --artifact-public-key .\trusted.pub.pem --key .\encrypted-private.pem
+```
+
+생성한 artifact-result.json의 내용을 관리자 화면에 제출한다. 웹은 요청서와 개별
+대상의 Ed25519 서명을 모두 검증한 뒤 결과를 저장한다. 이후 검증된 요청의
+SHA를 다시 대조하여 승인 이력을 저장할 수 있다. 평가 승인과 정식 배포 승인
+기록은 화면에서 구분하며 공개는 기존 절차로 진행한다.
+
+선택 설정 KIKI_SIGNING_SERVICE_CONFIG에는 url, ca, certificate, key를 담은
+JSON 파일 경로를 지정한다. certificate와 key는 웹 빌더의 TLS 클라이언트
+인증서와 TLS 키 경로다. 릴리즈 서명 키는 운영자가 별도 서비스에서 관리한다.
+관리자가 매 요청을 확인하면 상호 TLS로 agent.json을 전송한다. 서비스는
+Idempotency-Key의 요청 ID와 X-KIKI-Manifest-SHA256을 유지하며 HTTPS 200으로
+Signing Agent와 같은 kiki-artifact-signing-result-v1 JSON을 반환한다.
+오류 후에도 같은 요청을 제출할 수 있으므로 서비스는 요청 ID 기준 중복 처리를 지원해야 한다.
+
+### 서명 상태 디렉터리
+인증 컨테이너에 /sign-state 디렉터리가 있으면 그 안의 release-signing.sqlite3를 사용한다.
+별도 마운트가 없는 기존 설치는 인증 상태 디렉터리를 그대로 사용한다.
+전환 전에 쓰기를 중단하고 SQLite 백업으로 기존 DB를 이관한다. 빈 디렉터리로 전환하지 않는다.
+워커의 --artifact-signing-state에는 동일한 서명 전용 볼륨을 지정한다.
+계정 DB와 관리자 인증 자료는 워커에 마운트하지 않는다. 복귀 시 최신 요청과 승인을 보존한다.

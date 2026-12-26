@@ -19,10 +19,10 @@ def steps(config,name):
     return [ci.Step('Native candidate: '+action,[sys.executable,str(config.repo_root/'tools/ki2remote_rebuild.py'),action]) for action in actions]
 
 
-def run_step(config,step,log_path):
+def run_step(config,step,log_path,cancel_event=None):
     if step.name.startswith('Native candidate: '):
         step=ci.Step(step.name,step.command+['--job-dir',str(Path(log_path).parent)],step.allow_failure)
-    return original_run(config,step,log_path)
+    return original_run(config,step,log_path,cancel_event)
 
 
 ci.pipeline_names=names

@@ -157,7 +157,10 @@ def localize_html(text, route=None):
                   "<p id='release-overview'>보관 버전 현황을 불러오는 중…</p>"
                   "<p><a href='/versions'>소스·바이너리 열기</a> · <a href='/iso-build'>ISO 작업 열기</a> · <a href='/source-manifest'>전체 소스 명세</a></p>"
                   "<p class='muted'>보관 패키지 집계와 ISO 현황을 함께 표시합니다. 설치·보안 검증 결과는 산출물과 작업 상세에서 확인하세요. <a href='/operations'>v1 지원 범위·복구 안내</a></p></section>")
-        text = text.replace('</nav>', '</nav>'+notice, 1)
+        if '<!--release-overview-->' in text:
+            text = text.replace('<!--release-overview-->', notice, 1)
+        else:
+            text = text.replace('</nav>', '</nav>'+notice, 1)
     if route == '/deploy':
         text = text.replace('</nav>', "</nav><section class='panel'><h2>현재 후보 서버 구성</h2>"
             "<p>인증 게이트웨이 127.0.0.1:8092 · 패키지 컴파일러 127.0.0.1:8091 · 버전·ISO 작업자 127.0.0.1:8094</p>"

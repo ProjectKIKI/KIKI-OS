@@ -22,6 +22,7 @@ import signal
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.parse
@@ -43,6 +44,8 @@ import ki2process
 import ki2autobackup
 import ki2sources
 import ki2buildops
+import ki2storage
+from contextlib import ExitStack
 
 
 UTC = dt.timezone.utc
@@ -709,7 +712,7 @@ def run_job(config: CiConfig, store: JobStore, job_id: str, build_lock: threadin
             *, git_sources: GitSources | None = None, cancel_event=None) -> None:
     log_path = store.log_path(job_id)
     lock = build_lock or threading.Lock()
-    with lock:
+    with lock, ExitStack() as leases:
         with store.lock:
             job = store.read(job_id)
             if job["status"] != "pending":
@@ -721,6 +724,11 @@ def run_job(config: CiConfig, store: JobStore, job_id: str, build_lock: threadin
         interrupted = False
         step_meta = None
         try:
+            if (config.artifact_root/'maintenance.json').exists():
+                raise CiError('스토리지 유지보수 중입니다.')
+            job['capacity']=leases.enter_context(ki2storage.capacity(
+                ki2storage.build_request(config,job['pipeline'],job.get('package'))))
+            store.write(job)
             if job.get("source", {}).get("kind") == "git-latest":
                 if git_sources is None:
                     raise CiError("Git 최신 소스를 확인할 수 없습니다. 이전 소스로 대체하지 않습니다.")
@@ -834,10 +842,11 @@ def shell_script_paths(repo_root: Path) -> list[Path]:
                 paths.append(path)
                 continue
             try:
-                first = path.read_text(encoding="utf-8", errors="ignore").splitlines()[:1]
+                with path.open(encoding="utf-8", errors="ignore") as stream:
+                    first = stream.readline(64)
             except OSError:
                 continue
-            if first and first[0].startswith(("#!/bin/sh", "#!/usr/bin/env sh", "#!/bin/bash", "#!/usr/bin/env bash")):
+            if first.startswith(("#!/bin/sh", "#!/usr/bin/env sh", "#!/bin/bash", "#!/usr/bin/env bash")):
                 paths.append(path)
     return sorted(set(paths))
 
@@ -966,7 +975,17 @@ def package_artifacts(config: CiConfig) -> dict[str, dict[str, Any]]:
     ki2build = load_ki2build_module(config.repo_root)
     for path in sorted(package_root.glob("*.ki2")):
         try:
-            manifest = ki2build.read_package_manifest(path)
+            # Display only. KI2 writes the manifest first. Avoid decompressing each
+            # entire rootfs on every page view. Other layouts use the normal reader.
+            with tarfile.open(path, "r:gz") as archive:
+                first = archive.next()
+                if first and first.name == "manifest.json" and first.isfile():
+                    with archive.extractfile(first) as stream:
+                        manifest = json.load(stream)
+                else:
+                    manifest = ki2build.read_package_manifest(path)
+            if not isinstance(manifest, dict):
+                continue
         except Exception:  # noqa: BLE001 - bad package artifacts should not break dashboard.
             continue
         name = manifest.get("name")
@@ -1111,8 +1130,9 @@ def collect_artifacts(config: CiConfig) -> dict[str, Any]:
     }
 
 
-def collect_security(config: CiConfig) -> dict[str, Any]:
-    packages = collect_packages(config)
+def collect_security(config: CiConfig, *, packages=None) -> dict[str, Any]:
+    if packages is None:
+        packages = collect_packages(config)
     unpinned = [pkg["name"] for pkg in packages if not pkg["pinned"]]
     inventory = scanner_inventory()
     return {
@@ -1124,15 +1144,16 @@ def collect_security(config: CiConfig) -> dict[str, Any]:
     }
 
 
-def collect_overview(config: CiConfig, store: JobStore) -> dict[str, Any]:
-    jobs = store.list()
+def collect_overview(config: CiConfig, store: JobStore, *, jobs=None) -> dict[str, Any]:
+    if jobs is None:
+        jobs = store.list()
     status_counts = {status: 0 for status in JOB_STATUSES}
     for job in jobs:
         status_counts[job.get("status", "pending")] = status_counts.get(job.get("status", "pending"), 0) + 1
     packages = collect_packages(config)
     profiles = collect_profiles(config)
     artifacts = collect_artifacts(config)
-    security = collect_security(config)
+    security = collect_security(config, packages=packages)
     return {
         "jobs": jobs[:8],
         "job_counts": status_counts,
@@ -1178,8 +1199,38 @@ def nav(active: str) -> str:
     ) + "</nav>"
 
 
-def metric(label: str, value: Any, tone: str = "", release: str = "") -> str:
-    return f"<div class='metric {tone}' data-release='{html_escape(release)}'><div class='metric-value'>{html_escape(value)}</div><div class='metric-label'>{html_escape(label)}</div></div>"
+def metric(label: str, value: Any, tone: str = "", release: str = "", href: str = "") -> str:
+    tag = "a" if href else "div"
+    target = f" href='{html_escape(href)}'" if href else ""
+    return f"<{tag}{target} class='metric {tone}' data-release='{html_escape(release)}'><div class='metric-value'>{html_escape(value)}</div><div class='metric-label'>{html_escape(label)}</div></{tag}>"
+
+
+def build_history(jobs, today=None):
+    """Group completed builds by Korean calendar day. Ignore unfinished work."""
+    kst = dt.timezone(dt.timedelta(hours=9))
+    today = today or dt.datetime.now(kst).date()
+    days = {today - dt.timedelta(days=i): [0, 0] for i in reversed(range(14))}
+    for job in jobs:
+        if job.get("status") not in {"succeeded", "failed"}:
+            continue
+        try:
+            end = dt.datetime.fromisoformat(job.get("finished_at"))
+        except (ValueError, TypeError):
+            continue
+        if end.tzinfo and (day := end.astimezone(kst).date()) in days:
+            days[day][int(job["status"] == "failed")] += 1
+    peak = max(map(sum, days.values()))
+    if not peak:
+        return "<p class='muted'>최근 14일 동안 성공 또는 실패로 끝난 빌드가 없습니다.</p>"
+    bars = []
+    for day, (ok, failed) in days.items():
+        label = f"{day} 성공 {ok}건, 실패 {failed}건"
+        bars.append(f"<li title='{label}' aria-label='{label}'><b>{ok+failed}</b>"
+                    f"<i style='height:{80*failed/peak:.2f}%'></i><i style='height:{80*ok/peak:.2f}%'></i>"
+                    f"<time datetime='{day}'>{day.month}/{day.day}</time></li>")
+    success, failure = map(sum, zip(*days.values()))
+    return ("<ol class='tl-trend'>" + "".join(bars) + "</ol>"
+            f"<div class='tl-legend'><b>성공 {success}건</b><b>실패 {failure}건</b></div>")
 
 
 def render_page(title: str, body: str, *, active: str = "/", head: str = "") -> bytes:
@@ -1242,6 +1293,8 @@ class BuildServer:
                 self.store.write(job)
             elif job["status"] == "pending":
                 self.queue.put(job["id"])
+        self.retention=ki2storage.Retention(self.store)
+        self.retention.start()
         if not self.queue.empty():
             self._start_worker()
 
@@ -1271,6 +1324,7 @@ class BuildServer:
     def close(self) -> None:
         with self.store.lock:
             self.closed = True
+            self.retention.stop.set()
             if self.worker is not None:
                 self.queue.put(None)
             else:
@@ -1280,8 +1334,11 @@ class BuildServer:
                 source: str = "preserved", commit: str = "", catalog_state=None, catalog_engine=None) -> dict[str, Any]:
         with self.store.lock:
             if (self.config.artifact_root/'maintenance.json').exists():raise CiError('스토리지 유지보수 중입니다. 완료 후 다시 요청하세요.')
-            if package and catalog_state is None:catalog_state=self.catalog.current()
-            if not ki2buildops.health(self.config.artifact_root)['ok']:raise CiError('디스크 여유가 1GiB 미만입니다. 저장 공간을 확보한 뒤 빌드하세요.')
+            if package and pipeline != "candidate" and catalog_state is None:catalog_state=self.catalog.current()
+            try:
+                preflight=ki2storage.preflight(ki2storage.build_request(self.config,pipeline,package))
+            except (OSError,ValueError) as exc:
+                raise CiError(str(exc)) from exc
             if self.closed:
                 raise CiError("build console is shutting down")
             if source not in {"preserved", "git", "git-latest"}:
@@ -1289,7 +1346,7 @@ class BuildServer:
             if source in {"git", "git-latest"}:
                 if self.git is None:
                     raise CiError("Git 연동이 설정되지 않았습니다.")
-                if pipeline not in {"smoke", "security", "package"}:
+                if pipeline not in {"smoke", "security", "package", "candidate"}:
                     raise CiError("Git 소스는 기본 검사·보안 검사·개별 패키지 빌드부터 사용할 수 있습니다.")
                 try:
                     if source == "git-latest" and not commit:
@@ -1298,7 +1355,8 @@ class BuildServer:
                 except GitError as exc:
                     raise CiError(str(exc)) from exc
             job = self.store.create(pipeline, package=package)
-            if package:
+            job["preflight"]=preflight
+            if package and pipeline != "candidate":
                 frozen = self.catalog.freeze(self.store.jobs_dir / job['id'], catalog_state, catalog_engine)
                 if frozen:
                     job['catalog'] = frozen
@@ -1308,7 +1366,16 @@ class BuildServer:
             if source == "git":
                 try:
                     job["source"] = self.git.export(commit, self.store.jobs_dir / job["id"] / "source")
-                    if package:
+                    if pipeline == "candidate":
+                        root = self.store.jobs_dir / job["id"] / "source"
+                        recipe = load_ki2build_module(self.config.repo_root).load_recipes(root/'distro/recipes').get(package)
+                        if not recipe or not recipe.supports_arch(self.config.arch) or recipe.build.get("system") == "recorded-native":
+                            raise CiError("고정 커밋에서 직접 빌드할 수 있는 레시피가 필요합니다.")
+                        if (recipe.build.get("system") == "kernel") != (package in {"linux", "linux-kubernetes"}):
+                            raise CiError("커널 전용 레시피를 확인하세요.")
+                        if package == "linux" and any(re.search("kube|k8s", str(x), re.I) for x in recipe.build.get("config_fragments", [])):
+                            raise CiError("Kubernetes 커널은 linux-kubernetes 별도 후보로만 빌드하세요.")
+                    elif package:
                         validate_package(replace(self.config, repo_root=self.store.jobs_dir / job["id"] / "source"), package,
                                          engine_root=self.config.repo_root,catalog_state=catalog_state)
                 except Exception as exc:
@@ -1383,7 +1450,9 @@ class BuildServer:
             if self.closed:raise CiError('build console is shutting down')
             for existing in self.store.list():
                 if existing.get('update_plan',{}).get('id')==plan_id and existing['status'] in {'pending','running'}:return existing
+            preflight=ki2storage.preflight(ki2storage.build_request(self.config,'update'))
             job=self.store.create('update')
+            job['preflight']=preflight
             job.update(update_plan={'id':plan['id'],'sha256':expected},source={'kind':'pinned-update','base':plan['base']})
             self.store.write(job);self.queue.put(job['id']);self._start_worker();return job
 
@@ -1551,13 +1620,29 @@ def make_handler(server: BuildServer):
                     self.send_json(manifest);return
                 query=urllib.parse.parse_qs(parsed.query).get('q',[''])[0][:200]
                 self.send_html(render_page('전체 소스 명세',ki2sources.page(manifest,query),active='/operations'));return
+            if parsed.path in ('/operations/storage','/api/storage','/api/storage/preview'):
+                try:
+                    if parsed.path=='/api/storage':
+                        self.send_json(ki2storage.dashboard(server.config))
+                    elif parsed.path=='/api/storage/preview':
+                        self.send_json(server.retention.preview())
+                    else:
+                        admin=self.headers.get('X-KIKI-Role')=='admin'
+                        self.send_html(render_page('보존·정리 및 복구',ki2storage.preview_html(server.retention,admin),active='/operations'))
+                except (OSError,ValueError,KeyError):
+                    self.send_error(409,'저장 상태 확인 실패 · 정리를 수행하지 않습니다.')
+                return
             if parsed.path=='/operations':
-                health=ki2buildops.health(server.config.artifact_root);plan=ki2buildops.retention_plan(server.store.jobs_dir)
-                body="<div class='panel'><h2>KIKI Build "+ki2buildops.VERSION+"</h2><p>x86_64 단일 Linux 빌더 정식 지원 · 복구·OpenStack·Hyper-V 검증 기록을 릴리즈와 함께 보관합니다.</p><p><a href='/api/build-contract'>지원 범위·호환성 명세 JSON</a> · <a href='/source-manifest'>전체 소스 명세</a></p><h3>저장 공간</h3><p>여유 "+f"{health['free_bytes']/1024**3:.1f} GiB / 전체 {health['total_bytes']/1024**3:.1f} GiB</p><p>"+html_escape(health['warning'])+"</p><h3>보존·정리 미리보기</h3><p>최근 10개 완료 작업과 모든 산출물·입력·이력은 보존합니다. 오래된 완료 작업의 임시 work 디렉터리만 정리 후보로 계산합니다. 자동 삭제하지 않습니다.</p><p>후보 "+str(len(plan))+"개 · "+f"{sum(p['bytes'] for p in plan)/1024**3:.2f} GiB</p></div>"
+                health=ki2buildops.health(server.config.artifact_root)
+                body="<div class='panel'><h2>KIKI Build "+ki2buildops.VERSION+"</h2><p><a href='/api/build-contract'>지원 범위·호환성 명세 JSON</a> · <a href='/source-manifest'>전체 소스 명세</a> · <a href='/operations/storage'>보존·정리 미리보기 및 복구</a></p></div>"
+                try:body+=ki2storage.dashboard_html(server.config)
+                except (OSError,ValueError):body+="<p>볼륨 또는 저장 공간 정책을 확인하세요.</p>"
                 body+="<div class='panel'><h2>백업·새 서버 복원</h2><p>작업이 없는 유지보수 시간에 상태와 서명 키를 접근 제한된 저장장치에 백업하세요. 복원 대상은 새 빈 경로여야 합니다. 계정은 유지하고 복원된 로그인 세션은 종료합니다.</p><pre>python3 tools/ki2buildops.py doctor --root STATE_ROOT\npython3 tools/ki2buildops.py backup --component catalog=CATALOG_DIR --component jobs=JOBS_DIR --component release=RELEASE_STORE --component auth=AUTH_STATE --output BACKUP_VOLUME/kiki-state.tar.gz\npython3 tools/ki2buildops.py restore --archive BACKUP_VOLUME/kiki-state.tar.gz --destination NEW_STATE_ROOT</pre><p>백업에는 비공개 키와 계정 정보가 포함될 수 있습니다. 외부 공개 저장소에 게시하지 마세요. 임시 빌드 작업 디렉터리는 제외하며 소스·런타임은 고정 버전으로 다시 준비합니다.</p></div>"
+                body += (f"<section class='panel' id='tl-capacity' data-free='{health['free_bytes']}' hidden>"
+                         "<h2>빌드 공간 계산</h2><label>예상 최대 임시 공간 (GiB) "
+                         "<input type='number' min='0.1' step='0.1' required></label> "
+                         "<output></output><p>현재 빌드 볼륨 기준이며 작업을 예약하거나 파일을 정리하지 않습니다.</p></section>")
                 body+=ki2autobackup.page(server.config.artifact_root/'backup-status.json')
-                if any(not item.get('size_complete',True) for item in plan):
-                    body+="<p>응답 시간을 제한하기 위해 임시 파일 용량을 일부만 집계했습니다. 표시 용량은 전체 크기가 아닙니다.</p>"
                 body+="<p><a href='/releases/validation'>릴리즈 검증 결과 통합</a></p>"
                 self.send_html(render_page('운영·복구',body,active='/operations'));return
             if parsed.path in {'/package-groups', '/package-groups/edit', '/package-groups/history', '/packages/edit', '/packages/new', '/package-groups/export', '/api/package-groups'}:
@@ -1636,7 +1721,7 @@ def make_handler(server: BuildServer):
 
         def do_POST(self) -> None:  # noqa: N802
             action = re.fullmatch(r"/jobs/(\d{8}-\d{6}-\d{4})/(retry|cancel)", self.path)
-            if self.path not in {"/jobs", "/package-build", "/kernel-build", "/git/sync", "/package-update-build", '/package-groups/save', '/package-groups/restore', '/packages/metadata', '/packages/register','/assistant/settings','/assistant/analyze','/assistant/draft','/assistant/metadata','/assistant/plan'} and not action:
+            if self.path not in {"/operations/storage", "/jobs", "/package-build", "/kernel-build", "/git/sync", "/candidate-build", "/package-update-build", '/package-groups/save', '/package-groups/restore', '/packages/metadata', '/packages/register','/assistant/settings','/assistant/analyze','/assistant/draft','/assistant/metadata','/assistant/plan'} and not action:
                 self.send_error(HTTPStatus.NOT_FOUND, "not found")
                 return
             origin = self.headers.get("Origin")
@@ -1657,6 +1742,24 @@ def make_handler(server: BuildServer):
             data = urllib.parse.parse_qs(body)
             pipeline = data.get("pipeline", [""])[0]
             try:
+                if self.path=='/operations/storage':
+                    if self.headers.get('X-KIKI-Role')!='admin' or not self.headers.get('X-KIKI-Actor') or not origin:
+                        self.send_error(403,'관리자 인증이 필요합니다.')
+                        return
+                    fields={k:v[0] for k,v in data.items()}
+                    actor=self.headers['X-KIKI-Actor']
+                    try:
+                        if fields.get('confirm')!='yes':raise ValueError('실행 확인이 필요합니다.')
+                        if fields.get('action')=='drill':
+                            server.retention.drill(fields.get('token'),actor)
+                        else:
+                            server.retention.change(fields.get('action'),fields,actor)
+                    except (OSError,KeyError) as exc:
+                        raise ValueError('저장 상태가 변경되었거나 접근할 수 없습니다.') from exc
+                    self.send_response(303)
+                    self.send_header('Location','/operations/storage')
+                    self.end_headers()
+                    return
                 if self.path.startswith('/assistant/'):
                     form={k:v[0] for k,v in data.items()};result=None;error=''
                     try:
@@ -1703,6 +1806,12 @@ def make_handler(server: BuildServer):
                     self.send_header("Location", "/git")
                     self.end_headers()
                     return
+                elif self.path == '/candidate-build':
+                    package = data.get('package', [''])[0]
+                    commit = data.get('commit', [''])[0]
+                    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._+-]{0,95}', package) or not re.fullmatch('[a-f0-9]{40}', commit):
+                        raise CiError('패키지 이름과 고정 Git 커밋이 필요합니다.')
+                    job = server._submit('candidate', package=package, source='git', commit=commit)
                 elif self.path=='/package-update-build':
                     job=server.submit_update(data.get('plan',[''])[0],data.get('sha256',[''])[0])
                 elif action:
@@ -1764,15 +1873,16 @@ def make_handler(server: BuildServer):
                 "<p data-plan-error role='status' class='bad'></p></form>"
             )
 
-        def jobs_table(self, limit: int | None = None) -> str:
+        def jobs_table(self, limit: int | None = None, *, jobs=None) -> str:
             rows = []
-            jobs = server.store.list()
+            if jobs is None:
+                jobs = server.store.list()
             if limit is not None:
                 jobs = jobs[:limit]
             for job in jobs:
                 status = html.escape(job["status"])
                 rows.append(
-                    "<tr>"
+                    f"<tr data-job-state='{status}'>"
                     f"<td><a href='/jobs/{html.escape(job['id'])}'>{html.escape(job['id'])}</a></td>"
                     f"<td>{html.escape(job.get('package') or job['pipeline'])}</td>"
                     f"<td class='status {status}'>{status}</td>"
@@ -1784,25 +1894,37 @@ def make_handler(server: BuildServer):
             return "<table><tr><th>Job</th><th>Pipeline</th><th>Status</th><th>Created</th></tr>" + "".join(rows) + "</table>"
 
         def dashboard_page(self) -> bytes:
-            overview = collect_overview(server.config, server.store)
+            jobs = server.store.list()
+            overview = collect_overview(server.config, server.store, jobs=jobs)
             security = overview["security"]
+            disk = ki2buildops.health(server.config.artifact_root)
+            free = disk["free_bytes"] / 1024**3
+            total = disk["total_bytes"] / 1024**3
+            counts = overview["job_counts"]
             body = (
-                "<div class='grid'>"
-                + metric("소스 레시피", overview["package_count"])
-                + metric("보관 패키지", '—', release='packages')
-                + metric("Profiles", overview["profile_count"])
-                + metric("완료 ISO", '—', release='isos')
-                + metric("ISO 대기·실행", '—', release='active')
-                + metric("Queued builds", overview["job_counts"]["pending"])
-                + metric("Running builds", overview["job_counts"]["running"])
-                + metric("Unpinned", security["unpinned_count"], "bad" if security["unpinned_count"] else "good")
+                "<div class='panel tl-summary'>"
+                + metric("Running builds", counts["running"], href="/jobs?status=running")
+                + metric("Queued builds", counts["pending"], href="/jobs?status=pending")
+                + metric("보관 이력 중 실패", counts["failed"], "bad" if counts["failed"] else "", href="/jobs?status=failed")
+                + metric("빌드 볼륨 여유", f"{free:,.1f} GiB", href="/operations")
+                + metric("소스 레시피", overview["package_count"], href="/packages")
+                + metric("보관 패키지", '—', release='packages', href="/versions")
+                + metric("Profiles", overview["profile_count"], href="/profiles")
+                + metric("완료 ISO", '—', release='isos', href="/iso-build")
                 + "</div>"
-                + "<div class='panel'><h2>Pipelines</h2>"
-                + self.pipeline_forms()
-                + "</div>"
+                + "<div class='tl-dashboard'><div><div class='panel'><h2>최근 14일 빌드 결과 · 한국시간</h2>"
+                + build_history(jobs) + "</div>"
                 + "<div class='panel'><h2>Recent Jobs</h2>"
-                + self.jobs_table(limit=8)
-                + "</div>"
+                + self.jobs_table(limit=8, jobs=jobs)
+                + "<a href='/jobs?status=failed'>실패한 작업 보기</a></div></div>"
+                + "<div><!--release-overview--><div class='panel'><h2>빌드 서버</h2>"
+                + f"<p>전체 {total:,.1f} GiB 중 {free:,.1f} GiB 여유</p>"
+                + f"<progress aria-label='빌드 볼륨 사용량' max='{disk['total_bytes']}' value='{disk['total_bytes']-disk['free_bytes']}'></progress>"
+                + (f"<p class='bad'>{html_escape(disk['warning'])}</p>" if disk["warning"] else "")
+                + "<p><a href='/operations'>저장 공간 및 복구</a></p>"
+                + metric("Unpinned", security["unpinned_count"], "bad" if security["unpinned_count"] else "good")
+                + "<p><a href='/security'>검증 현황</a></p></div>"
+                + "<div class='panel'><h2>Pipelines</h2>" + self.pipeline_forms() + "</div></div></div>"
                 + "<div class='panel'><h2>Builder</h2>"
                 + "<table>"
                 + f"<tr><th>Arch</th><td>{html_escape(overview['config']['arch'])}</td></tr>"
@@ -1815,7 +1937,12 @@ def make_handler(server: BuildServer):
             return render_page("KIKI Operations Dashboard", body, active="/")
 
         def jobs_page(self) -> bytes:
-            body = "<div class='panel'><h2>Run Pipeline</h2>" + self.pipeline_forms() + "</div><div class='panel'><h2>Jobs</h2>" + self.jobs_table() + "</div>"
+            filters = ("<div class='tl-job-filter' hidden><label>작업 상태 <select><option value=''>전체</option>"
+                       + "".join(f"<option value='{status}'>{status}</option>" for status in sorted(JOB_STATUSES))
+                       + "</select></label><input type='search' aria-label='작업 검색' placeholder='작업 ID 또는 패키지'>"
+                       + "<output></output></div>")
+            body = ("<div class='panel'><h2>Jobs</h2>" + filters + self.jobs_table()
+                    + "</div><div class='panel'><h2>Run Pipeline</h2>" + self.pipeline_forms() + "</div>")
             return render_page("KIKI Jobs", body, active="/jobs")
 
         def packages_page(self, query='') -> bytes:
@@ -1843,9 +1970,18 @@ def make_handler(server: BuildServer):
                     f"<td>{file_count}</td>"
                     "</tr>"
                 )
-            table = "<table><tr><th>Package</th><th>Version</th><th>Tier</th><th>Runtime</th><th>Build</th><th>Source</th><th>Artifact</th><th>Files</th></tr>" + "".join(rows) + "</table>"
+            compare = (
+                "<details class='panel tl-compare' hidden><summary>소스·빌드 후보·운영 인덱스 비교</summary>"
+                "<p>현재 검색 결과의 레시피와 선택한 두 x86_64 인덱스를 브라우저에서 대조합니다. "
+                "파일의 서명과 운영 최신 여부는 별도로 확인하세요.</p>"
+                "<div class='sr-inputs'><label>빌드 후보<input type='file' accept='.json'></label>"
+                "<label>운영 공개본<input type='file' accept='.json'></label></div>"
+                "<label><input type='checkbox'> 버전·해시 차이 또는 누락만 보기</label>"
+                "<p role='status'></p><div class='tl-table-scroll' tabindex='0'></div></details>"
+            )
+            table = "<table id='tl-recipes'><tr><th>Package</th><th>Version</th><th>Tier</th><th>Runtime</th><th>Build</th><th>Source</th><th>Artifact</th><th>Files</th></tr>" + "".join(rows) + "</table>"
             if not rows:table=table.replace('</table>',"<tr><td colspan='8'>검색 결과가 없습니다. 검색어를 바꾸거나 초기화해 주세요.</td></tr></table>")
-            return render_page("KIKI Packages", ki2catalog_views.intro(state) + "<div class='panel'><div class='catalog-heading'><div><h2>패키지 관리</h2><p>레시피를 등록하고 메타정보와 빌드 결과를 관리합니다.</p></div><a class='button' href='/packages/new'>새 패키지 등록</a></div><p>패키지 이름을 누르면 상세 정보와 빌드 작업을 확인할 수 있습니다. 웹 등록 " + str(len(state.get('recipes',{}))) + "개 · 전체 " + str(len(server.catalog.recipes())) + "개</p><form class='catalog-search' method='get' action='/packages'>" + ki2catalog_views.field('q','패키지 검색',query) + "<button>검색</button><a href='/packages'>초기화</a></form><p role='status' class='catalog-result-count'>"+str(len(rows))+"개 검색 결과</p>" + table + "</div>", active="/packages")
+            return render_page("KIKI Packages", ki2catalog_views.intro(state) + compare + "<div class='panel'><div class='catalog-heading'><div><h2>패키지 관리</h2><p>레시피를 등록하고 메타정보와 빌드 결과를 관리합니다.</p></div><a class='button' href='/packages/new'>새 패키지 등록</a></div><p>패키지 이름을 누르면 상세 정보와 빌드 작업을 확인할 수 있습니다. 웹 등록 " + str(len(state.get('recipes',{}))) + "개 · 전체 " + str(len(server.catalog.recipes())) + "개</p><form class='catalog-search' method='get' action='/packages'>" + ki2catalog_views.field('q','패키지 검색',query) + "<button>검색</button><a href='/packages'>초기화</a></form><p role='status' class='catalog-result-count'>"+str(len(rows))+"개 검색 결과</p>" + table + "</div>", active="/packages")
 
         def package_build_page(self, source=None, commit="", *, kernel=False, selected='') -> bytes:
             source = source or ("git-latest" if server.git else "preserved")
@@ -1865,7 +2001,8 @@ def make_handler(server: BuildServer):
             except (ValueError, OSError, RuntimeError) as exc:
                 raise CiError("패키지 명세를 읽지 못했습니다. 소스와 명세 형식을 확인하세요.") from exc
             options = "".join(
-                f"<option value='{html_escape(recipe.name)}'{' selected' if recipe.name==selected else ''}{' disabled' if recipe.build.get('system')=='recorded-native' else ''}>{html_escape(recipe.name)} — {html_escape(recipe.version)}-{html_escape(recipe.release)}{' · 별도 native SDK' if recipe.build.get('system')=='recorded-native' else ''}</option>"
+                f"<option data-runtime='{html_escape(', '.join(recipe.dependencies.get('runtime', [])))}' "
+                f"data-build='{html_escape(', '.join(recipe.dependencies.get('build', [])))}' value='{html_escape(recipe.name)}'{' selected' if recipe.name==selected else ''}{' disabled' if recipe.build.get('system')=='recorded-native' else ''}>{html_escape(recipe.name)} — {html_escape(recipe.version)}-{html_escape(recipe.release)}{' · 별도 native SDK' if recipe.build.get('system')=='recorded-native' else ''}</option>"
                 for recipe in sorted(recipes.values(), key=lambda item: item.name)
                 if recipe.supports_arch(server.config.arch) and (not kernel or recipe.name == "linux")
             )
@@ -1890,7 +2027,7 @@ def make_handler(server: BuildServer):
                 + "<label for='package'>Package</label> "
                 + f"<select id='package' name='package' required>{options}</select> "
                 + ("<button type='submit'>커널 빌드 시작</button>" if kernel else "<button type='submit'>Build package</button>")
-                + "</form></div><div class='panel'><h2>Recent jobs</h2>" + self.jobs_table(limit=10) + "</div>"
+                + "</form><div id='tl-recipe-summary' aria-live='polite' hidden></div></div><div class='panel'><h2>Recent jobs</h2>" + self.jobs_table(limit=10) + "</div>"
             )
             return render_page(title, body, active=route)
 
@@ -2026,6 +2163,7 @@ def make_handler(server: BuildServer):
                 + f"<div class='panel' data-job-id='{job_id}' data-initial-status='{status}' data-log-offset='{chunk['offset']}'><h2>{html.escape(job.get('package') or job['pipeline'])}</h2>"
                 + f"<p><code>{job_id}</code> · <b id='job-status' class='status {status}'>{status}</b></p>"
                 + source_summary(job.get("source"))
+                + ki2storage.job_report(job)
                 + (f"<p><a href='/jobs/{job_id}/inputs'>고정된 빌드 입력 명세 JSON</a></p>" if job.get('input_manifest_sha256') else '')
                 + f"<p><a href='/assistant?job={html_escape(job['id'])}'>Local LLM으로 로그 분석</a></p>"
                 + (f"<p>웹 카탈로그 r{job['catalog']['revision']} · SHA-256 <code>{html_escape(job['catalog']['sha256'])}</code></p>" if job.get('catalog') else '')

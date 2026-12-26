@@ -5,6 +5,7 @@ import datetime
 import hashlib
 import io
 import json
+from contextlib import closing
 import os
 from pathlib import Path, PurePosixPath
 import shutil
@@ -21,7 +22,7 @@ CONTRACT=dict(schema='kiki-build-contract-v1',version=VERSION,release_stage='sta
               stable_promotion='explicit operator action after VM validation',
               exclusions=['distributed workers','atomic full-root rollback','kernel maintenance update through package update form'])
 COMPONENTS={'catalog','jobs','release','auth','config','source'}
-SKIP={'work','tmp','rootfs','iso-tree','__pycache__','pycache','.git','.venv','node_modules'}
+SKIP={'.ki2-retired','work','tmp','rootfs','iso-tree','__pycache__','pycache','.git','.venv','node_modules'}
 
 
 def sha(path):
@@ -80,7 +81,12 @@ def backup(roots, output, *, excluded=()):
             if not p.is_symlink() and p.suffix in ['.json','.toml','.key','.pub','.conf']:critical[str(p)]=sha(p)
     try:
         with tempfile.TemporaryDirectory(prefix='kiki-backup-',dir=output.parent) as tmp, output.open('xb') as out:
-            output.chmod(0o600)
+            if os.name=='posix':
+                os.fchmod(out.fileno(),0o600)
+                if os.fstat(out.fileno()).st_mode & 0o777 != 0o600:
+                    raise PermissionError('백업 파일 권한 0600을 보장할 수 없는 파일시스템입니다.')
+            else:
+                output.chmod(0o600)
             with tarfile.open(fileobj=out,mode='w:gz') as archive:
                 for key,root in roots.items():
                     for p in selected(root):
@@ -94,7 +100,7 @@ def backup(roots, output, *, excluded=()):
                         source=p
                         if p.suffix in ['.sqlite','.sqlite3','.db']:
                             source=Path(tmp)/hashlib.sha256(name.encode()).hexdigest()
-                            with sqlite3.connect('file:'+p.as_posix()+'?mode=ro',uri=True) as original,sqlite3.connect(source) as snapshot:original.backup(snapshot)
+                            with closing(sqlite3.connect('file:'+p.as_posix()+'?mode=ro',uri=True)) as original,closing(sqlite3.connect(source)) as snapshot:original.backup(snapshot)
                         before=source.stat();digest=sha(source)
                         entry=tarfile.TarInfo(name);entry.size=before.st_size;entry.mode=mode;entry.mtime=0
                         with source.open('rb') as data:archive.addfile(entry,data)
@@ -149,7 +155,7 @@ def restore(archive_path, destination):
                     path=stage/member.name;path.parent.mkdir(parents=True,exist_ok=True);path.symlink_to(member.linkname)
             revoked=0
             for database in (stage/'components/auth').glob('*.sqlite3') if (stage/'components/auth').exists() else []:
-                with sqlite3.connect(database) as connection:
+                with closing(sqlite3.connect(database)) as connection, connection:
                     if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
                         revoked+=connection.execute('SELECT count(*) FROM sessions').fetchone()[0];connection.execute('DELETE FROM sessions')
             (stage/'restored-backup-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')

@@ -1,20 +1,53 @@
-"""Terminal Lab presentation for authenticated builder pages; worker markup stays intact."""
+"""KIKIOS presentation for authenticated builder pages; worker markup stays intact."""
 from html import escape, unescape
 from html.parser import HTMLParser
+from pathlib import Path
 import re
 
 from ki2users import ROLES
 
 NAV = (
-    ('빌드 콘솔', (('/', '운영 현황', 'overview'), ('/jobs', '빌드 작업', 'jobs'),
-                  ('/package-build', '개별 패키지 빌드', 'package'), ('/kernel-build', '커널 빌드', 'cpu'), ('/packages', '패키지', 'package'),
-                  ('/package-groups', '패키지 그룹 관리', 'package'), ('/profiles', '구성 프로필', 'file'), ('/artifacts', '산출물', 'file'),
-                  ('/security', '검증 현황', 'shield'),('/assistant','Local LLM 보조','cpu'),('/operations','운영·복구','settings'))),
-    ('시스템 관리', (('/git', 'Git 소스 동기화', 'branch'), ('/deploy', '서버 구성', 'server'), ('/releases', '릴리즈 관리', 'tag'),
-                   ('/versions', '소스·바이너리 버전', 'branch'), ('/updates', '업데이트 관리', 'package'), ('/iso-build', '버전별 ISO', 'disc'),
-                   ('/cpu-profiles', 'CPU 대상 관리', 'cpu'))),
-    ('계정', (('/users', '사용자 관리', 'user'), ('/account', '내 계정', 'settings'))),
+    ('작업 공간', (('/', '운영 대시보드', 'overview'), ('/jobs', '빌드 작업', 'jobs'),
+                  ('/git', 'Git 소스 동기화', 'branch'), ('/assistant', 'Local LLM 보조', 'cpu'))),
+    ('빌드 설정', (('/package-build', '개별 패키지 빌드', 'package'), ('/kernel-build', '커널 빌드', 'cpu'),
+                  ('/profiles', '구성 프로필', 'file'), ('/cpu-profiles', 'CPU 대상 관리', 'cpu'),
+                  ('/iso-build', '버전별 ISO', 'disc'))),
+    ('패키지', (('/packages', '패키지 관리', 'package'), ('/package-groups', '패키지 그룹 관리', 'package'),
+               ('/versions', '소스·바이너리 버전', 'branch'), ('/artifacts', '산출물', 'file'))),
+    ('검증과 공개', (('/security', '검증 현황', 'shield'), ('/updates', '업데이트 관리', 'package'),
+                   ('/releases', '릴리즈 관리', 'tag'), ('/release-signing', '릴리즈 서명', 'shield'))),
+    ('시스템 관리', (('/deploy', '서버 구성', 'server'), ('/operations', '운영·복구', 'settings'),
+                   ('/users', '사용자 관리', 'user'), ('/account', '내 계정', 'settings'))),
 )
+
+LABELS = {path: label for _, entries in NAV for path, label, _ in entries}
+RELATED = {
+    '/': ('/jobs', '/operations'), '/jobs': ('/package-build', '/kernel-build'),
+    '/git': ('/versions', '/package-build'), '/assistant': ('/jobs', '/packages'),
+    '/package-build': ('/packages', '/jobs'), '/kernel-build': ('/kernel-livepatch', '/jobs'),
+    '/profiles': ('/package-groups', '/iso-build'), '/cpu-profiles': ('/iso-build', '/versions'),
+    '/iso-build': ('/cpu-profiles', '/artifacts'), '/packages': ('/package-groups', '/versions'),
+    '/package-groups': ('/package-groups/history', '/packages'), '/versions': ('/source-manifest', '/artifacts'),
+    '/artifacts': ('/versions', '/iso-build'), '/security': ('/releases/validation', '/updates/security'),
+    '/updates': ('/updates/security', '/releases'), '/releases': ('/releases/validation', '/release-signing'),
+    '/release-signing': ('/releases', '/releases/validation'), '/deploy': ('/operations', '/git'),
+    '/operations': ('/source-manifest', '/releases/validation'), '/users': ('/account',),
+}
+SUBPAGES = {
+    '/operations/storage': ('/operations','보존·정리 및 복구'),
+    '/source-manifest': ('/versions', '전체 소스 명세'),
+    '/kernel-livepatch': ('/kernel-build', '라이브 패치 시험 준비'),
+    '/package-groups/history': ('/package-groups', '그룹 변경 이력'),
+    '/releases/validation': ('/releases', '릴리즈 검증'),
+    '/updates/security': ('/updates', '보안 검사'),
+}
+
+
+def visible(session, path):
+    if session.get('must_change'):
+        return path == '/account'
+    return path not in {'/users', '/release-signing'} or session.get('role') == 'admin'
+
 
 ICONS = {
     'overview': '<path d="M3 13h4v8H3zM10 9h4v12h-4zM17 3h4v18h-4z"/>',
@@ -37,14 +70,28 @@ def icon(name):
     return '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+ICONS[name]+'</svg>'
 
 
-def brand():
-    # Immutable flat symbol from Terminal Lab's site-brand/terminal-lab-logo.jsx.
-    return ('<svg class="tl-symbol" aria-hidden="true" viewBox="0 0 64 64">'
-            '<rect width="64" height="64" rx="12" fill="#192072"/>'
-            '<path d="M20 22L32 32L20 42M36 44H48" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>')
+BRAND_ASSETS = {
+    '/build-brand/wordmark.png': 'kikios-kiki-wordmark-v1.png',
+    '/build-brand/icon.png': 'kikios-yellow-boot-v1.png',
+}
+
+
+def brand_asset(route):
+    """Explicit allowlist; canonical repo assets or flat container build context."""
+    filename = BRAND_ASSETS[route]
+    source = Path(__file__).resolve().parents[1] / 'assets' / 'brand' / filename
+    return source if source.is_file() else Path(__file__).with_name(filename)
+
+
+def brand(wordmark=False):
+    if wordmark:
+        return '<img class="tl-brand-wordmark" src="/build-brand/wordmark.png" alt="KIKIOS · 키키" width="2172" height="724">'
+    return '<img class="tl-symbol" src="/build-brand/icon.png" alt="" width="1254" height="1254">'
 
 
 def current_nav(route):
+    if route in SUBPAGES:
+        return SUBPAGES[route][0]
     if route.startswith('/library/'):
         return '/versions'
     return next((path for _, entries in NAV for path, _, _ in entries
@@ -57,19 +104,18 @@ def chrome(session, route, title):
     for group, entries in NAV:
         links = []
         for path, label, glyph in entries:
-            if path == '/users' and (session.get('role') != 'admin' or session.get('must_change')):
+            if not visible(session, path):
                 continue
             active = ' aria-current="page"' if path == selected else ''
             links.append('<a href="'+path+'"'+active+'>'+icon(glyph)+'<span>'+label+'</span></a>')
-        items.append('<div class="tl-nav-group"><p>'+group+'</p>'+''.join(links)+'</div>')
-    rail = ''.join('<a href="'+path+'" aria-label="'+label+'" title="'+label+'"'+(' aria-current="page"' if selected == path else '')+'>'+icon(glyph)+'</a>'
-                   for path, label, glyph in [('/', '운영 현황', 'overview'), ('/jobs', '빌드 작업', 'jobs'),
-                      ('/package-build', '개별 패키지 빌드', 'package'), ('/releases', '릴리즈 관리', 'tag'),
-                      ('/iso-build', '버전별 ISO', 'disc'), ('/account', '내 계정', 'user')])
+        if links:
+            items.append('<div class="tl-nav-group"><p>'+group+'</p>'+''.join(links)+'</div>')
     return ('<a class="tl-skip" href="#build-content">본문으로 건너뛰기</a>'
-            '<aside class="tl-rail" aria-label="빠른 이동"><a href="/" class="tl-rail-brand" aria-label="KIKI OS 홈">'+brand()+'</a>'+rail+'</aside>'
-            '<aside class="tl-sidebar" id="build-navigation"><a class="tl-wordmark" href="/" aria-label="KIKI OS 빌드 콘솔"><strong><span>KIKI</span> OS</strong><small>TERMINAL LAB</small></a>'
-            '<nav class="tl-navigation" aria-label="빌드 콘솔 메뉴">'+''.join(items)+'</nav></aside>'
+            '<aside class="tl-sidebar" id="build-navigation"><a class="tl-wordmark" href="/" aria-label="KIKIOS 빌드 콘솔">'
+            +brand()+'<span>KIKI OS<small>빌드 콘솔</small></span></a>'
+            '<input type="search" name="menu-search" id="tl-menu-search" aria-label="메뉴 검색" placeholder="메뉴 검색　/" autocomplete="off" hidden>'
+            '<nav class="tl-navigation" aria-label="빌드 콘솔 메뉴">'+''.join(items)
+            +'<p role="status" hidden>일치하는 메뉴가 없습니다.</p></nav></aside>'
             '<header class="tl-topbar"><button type="button" class="tl-menu-toggle" aria-label="메뉴 열기" aria-expanded="false" aria-controls="build-navigation">'+icon('menu')+'</button>'
             '<div class="tl-breadcrumb"><span>빌드 콘솔</span><span aria-hidden="true">/</span><strong>'+escape(title)+'</strong></div>'
             '<div class="tl-account"><a href="/account">'+escape(ROLES[session['role']])+' · '+escape(session['name'])+'</a>'
@@ -77,12 +123,18 @@ def chrome(session, route, title):
 
 
 def document(session, route, title, content, head='', heading=True, description='', actions=''):
+    links = []
+    for path in RELATED.get(route, ()):
+        if visible(session, path):
+            label = LABELS[path] if path in LABELS else SUBPAGES[path][1]
+            links.append(f'<a class="tl-secondary-link" href="{path}">{label}</a>')
+    actions += ''.join(links)
     heading_html = ('<div class="tl-page-heading"><div><h1>'+escape(title)+'</h1>'+('<p>'+description+'</p>' if description else '')+'</div>'
                     +('<div class="tl-heading-actions">'+actions+'</div>' if actions else '')+'</div>') if heading else ''
     return ('<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>'+escape(title)+' · KIKI OS</title>'+head+'<link rel="stylesheet" href="/build-theme.css"><script src="/auth/session.js" defer></script><script src="/build-theme.js" defer></script>'
+            '<title>'+escape(title)+' · KIKIOS</title>'+head+'<link rel="icon" href="/build-brand/icon.png" type="image/png"><link rel="stylesheet" href="/build-theme.css"><script src="/auth/session.js" defer></script><script src="/build-theme.js" defer></script>'
             '</head><body class="tl-app" data-build-section="'+current_nav(route).strip('/')+'" data-build-route="'+escape(route, quote=True)+'">'+chrome(session, route, title)
-            +'<main id="build-content" class="tl-content">'+heading_html+content+'</main><footer class="tl-footer">KIKI OS · TERMINAL LAB</footer></body></html>')
+            +'<main id="build-content" class="tl-content">'+heading_html+content+'</main><footer class="tl-footer">KIKIOS 빌드 콘솔</footer></body></html>')
 
 
 VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
@@ -143,6 +195,7 @@ def decorate(text, session, route):
     if not title_match:
         title_match = re.search(r'<title\b[^>]*>(.*?)</title>', text, re.S | re.I)
     title = unescape(re.sub('<[^>]*>', '', title_match[1])).removesuffix(' · KIKI OS') if title_match else '빌드 콘솔'
+    title = LABELS.get(route, title)
     content = ''.join(parser.content)
     description, actions = '', ''
     if route == '/releases':
@@ -159,8 +212,8 @@ def decorate(text, session, route):
 
 def public_page(title, content):
     return ('<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>'+escape(title)+' · KIKI OS</title><link rel="stylesheet" href="/build-theme.css"></head>'
-            '<body class="tl-public"><header class="tl-public-header">'+brand()+'<strong>TERMINAL LAB</strong><span>/ KIKI OS</span></header>'
-            '<main class="tl-login"><div class="tl-login-brand"><div class="tl-wordmark"><strong><span>KIKI</span> OS</strong><small>TERMINAL LAB</small></div>'
+            '<title>'+escape(title)+' · KIKIOS</title><link rel="icon" href="/build-brand/icon.png" type="image/png"><link rel="stylesheet" href="/build-theme.css"></head>'
+            '<body class="tl-public"><header class="tl-public-header"><a href="/" aria-label="KIKIOS 홈">'+brand(True)+'</a><span>빌드 콘솔</span></header>'
+            '<main class="tl-login"><div class="tl-login-brand"><div class="tl-wordmark">'+brand(True)+'</div>'
             '<p>패키지 · OS 빌드 운영 콘솔</p></div><section class="tl-login-panel">'+content+'</section></main>'
-            '<footer class="tl-public-footer">KIKI OS · TERMINAL LAB</footer></body></html>').encode()
+            '<footer class="tl-public-footer">KIKIOS 빌드 콘솔</footer></body></html>').encode()

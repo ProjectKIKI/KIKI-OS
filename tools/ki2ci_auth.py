@@ -223,7 +223,16 @@ def hidden(csrf, next_path='/'):
             f"<input type='hidden' name='next' value='{html.escape(next_path, quote=True)}'>")
 
 
-def make_handler(store, upstream, origins, secure=False, release_upstream=None, host_gateway=None, repository_upstream=None):
+def make_handler(store, upstream, origins, secure=False, release_upstream=None, host_gateway=None,
+                 repository_upstream=None, stable_channel=None):
+    import ki2artifact_signing as artifact_signing
+    import ki2sign_service
+    service_path = os.environ.get('KIKI_SIGNING_SERVICE_CONFIG')
+    signer = ki2sign_service.configuration(service_path) if service_path else None
+    from ki2ci_signing import SigningStore, render as signing_page
+
+    signing_root = Path('/sign-state') if Path('/sign-state').is_dir() else store.root
+    signing = SigningStore(signing_root, stable_channel)
     # This opt-in address is the host loopback gateway of the pinned slirp profile.
     # Never accept arbitrary private networks or DNS names as worker destinations.
     worker_hosts = {'127.0.0.1', 'localhost', '::1'}
@@ -394,6 +403,14 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
             if not self.valid_request():
                 return
             path = urlsplit(self.path).path
+            from ki2ci_theme import BRAND_ASSETS, brand_asset
+            if path in BRAND_ASSETS:
+                asset = brand_asset(path)
+                if not asset.is_file():
+                    self.error(404, '로고 파일을 찾을 수 없습니다.')
+                    return
+                self.reply(200, asset.read_bytes(), 'image/png')
+                return
             if repository_target and (path == '/ki2' or path.startswith('/ki2/')):
                 self.public_repository()
                 return
@@ -427,6 +444,57 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
                 return
             if path == '/account' or path == '/users' or path.startswith('/users/'):
                 self.accounts_get(session, path)
+                return
+            if path == '/release-signing' or path.startswith('/release-signing/'):
+                if session.get('role') != 'admin':
+                    self.error(403, '릴리즈 서명은 관리자만 열 수 있습니다.')
+                    return
+                if path == '/release-signing/baseline.json':
+                    try:
+                        current = signing.channel.current()
+                    except ValueError:
+                        self.reply(503, b'{"error":"baseline_unavailable"}', 'application/json')
+                        return
+                    self.reply(200, current.raw, 'application/json',
+                               extra=[('X-KIKI-Metadata-SHA256', current.metadata_hash)])
+                    return
+                if path == '/release-signing':
+                    from ki2ci_theme import document
+                    self.reply(200, document(session, path, '릴리즈 서명',
+                                             (artifact_signing.render(signing, hidden(session['csrf']), signer is not None) + signing_page(signing, hidden(session['csrf'])))).encode('utf-8'))
+                    return
+                artifact = re.fullmatch(r'/release-signing/artifacts/([a-f0-9]{32})/agent\.json',path)
+                if artifact:
+                    try:
+                        blob = artifact_signing.bundle(signing,artifact[1])
+                    except ValueError as exc:
+                        self.error(400,str(exc))
+                        return
+                    self.reply(200,blob,'application/octet-stream',
+                               extra=[('Content-Disposition',f'attachment; filename="{artifact[1]}-agent.json"')])
+                    return
+                files = re.fullmatch(r'/release-signing/([a-f0-9]{32})/(agent\.json|index\.x86_64\.json|metadata\.payload)', path)
+                if files:
+                    rid, name = files.groups()
+                    try:
+                        blob = signing.signing_files(rid, name)
+                    except ValueError as exc:
+                        self.error(400, str(exc))
+                        return
+                    self.reply(200, blob, 'application/octet-stream',
+                               extra=[('Content-Disposition', f'attachment; filename="{rid}-{name}"')])
+                    return
+                match = re.fullmatch(r'/release-signing/([a-f0-9]{32})/(manifest|approved)\.json', path)
+                if not match:
+                    self.error(404, '서명 요청 경로를 찾을 수 없습니다.')
+                    return
+                try:
+                    payload = signing.export(match[1], approved=match[2]=='approved')
+                except ValueError as exc:
+                    self.error(400, str(exc))
+                    return
+                self.reply(200, payload.encode('utf-8'), 'application/json',
+                           extra=[('Content-Disposition', f'attachment; filename="{match[1]}-{match[2]}.json"')])
                 return
             if path == '/auth/session.js':
                 self.reply(200, b"const originalFetch=window.fetch;window.fetch=async(...args)=>{const r=await originalFetch(...args);if(r.status===401)window.location.replace('/login?next='+encodeURIComponent(location.pathname+location.search));return r;};window.addEventListener('pageshow',e=>{if(e.persisted)location.reload();});", 'text/javascript; charset=utf-8')
@@ -482,7 +550,7 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
                 if not accepted:
                     store.limited(peer, failure=True)
                     store.audit('authentication_failed')
-                    self.login_page(path == '/setup', '입력한 인증 정보를 확인해 주세요.', 401)
+                    self.login_page(path == '/setup', '입력한 인증 정보를 확인해 주세요.' if path == '/setup' else '비밀번호가 틀렸습니다. 아이디와 비밀번호를 확인해 주세요.', 401)
                     return
                 store.revoke(self.token())
                 try:
@@ -512,8 +580,43 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
             if session.get('must_change'):
                 self.error(403, '먼저 내 계정에서 임시 비밀번호를 변경하세요.')
                 return
+            if path.startswith('/release-signing/'):
+                if session.get('role') != 'admin':
+                    self.error(403, '릴리즈 서명은 관리자만 변경할 수 있습니다.')
+                    return
+                try:
+                    if path == '/release-signing/artifact-verify':
+                        subject = data.get('request','')
+                        artifact_signing.submit(signing,subject,data.get('result','').encode(),session['name'])
+                        self.redirect('/release-signing#artifact-'+subject)
+                        return
+                    if path == '/release-signing/artifact-dispatch':
+                        if not signer or data.get('confirm') != 'yes':
+                            raise ValueError('서명 서비스 설정과 전송 확인이 필요합니다.')
+                        subject = data.get('request','')
+                        ki2sign_service.dispatch(signing,subject,data.get('manifest_sha256'),session['name'],signer)
+                        self.redirect('/release-signing#artifact-'+subject)
+                        return
+                    if path == '/release-signing/artifact-approve':
+                        subject = data.get('request','')
+                        if data.get('confirm') != 'yes':
+                            raise ValueError('산출물 확인란을 선택하세요.')
+                        artifact_signing.approve(signing,subject,data.get('manifest_sha256'),session['name'])
+                        self.redirect('/release-signing#artifact-'+subject)
+                        return
+                    subject = signing.change(path.removeprefix('/release-signing/'), data, session['name'])
+                except ValueError as exc:
+                    self.error(400, str(exc))
+                    return
+                self.redirect('/release-signing#request-' + subject)
+                return
             if session.get('role') not in {'admin', 'operator'}:
                 self.error(403, '조회자는 빌드·패키지·ISO·릴리즈를 변경할 수 없습니다.')
+                return
+            if path.endswith('/openstack') and session.get('role')!='admin':
+                self.error(403,'OpenStack 시험 배포는 관리자만 실행할 수 있습니다.');return
+            if path=='/operations/storage' and session.get('role')!='admin':
+                self.error(403,'보존·정리와 복구 관리는 관리자만 실행할 수 있습니다.')
                 return
             if path=='/assistant/settings' and session.get('role')!='admin':
                 self.error(403,'Local LLM 연결 설정은 관리자만 변경할 수 있습니다.');return
@@ -633,7 +736,7 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
             try:
                 # Outer Host, Origin and CSRF were checked before this method.
                 # Workers retain one fixed internal origin for both entry points.
-                headers = {'Host': '127.0.0.1:18090', 'Accept-Encoding': 'identity', 'X-KIKI-Actor': session['name']}
+                headers = {'Host': '127.0.0.1:18090', 'Accept-Encoding': 'identity', 'X-KIKI-Actor': session['name'], 'X-KIKI-Role': session.get('role','')}
                 if 'Origin' in self.headers:headers['Origin']='http://127.0.0.1:18090'
                 for name in ['Content-Type', 'Accept']:
                     if name in self.headers:
@@ -736,6 +839,8 @@ def main():
     parser.add_argument('--port', type=int, default=8092)
     parser.add_argument('--upstream', default='http://127.0.0.1:8091')
     parser.add_argument('--release-upstream', default=None)
+    parser.add_argument('--release-candidates', type=Path, help='Read-only KI2 candidate directories')
+    parser.add_argument('--publication-root', type=Path, help='Optional local versioned tree with a stable symlink')
     parser.add_argument('--public-repository-config', type=Path, default=Path(__file__).with_name('ki2repository-public.json'),
                         help='Optional read-only /ki2/ upstream configuration; no other route becomes public')
     parser.add_argument('--origin', action='append')
@@ -769,7 +874,10 @@ def main():
         repository_upstream = None
         if args.public_repository_config.is_file():
             repository_upstream = json.loads(args.public_repository_config.read_text())['upstream']
-        handler = make_handler(store, args.upstream, origins, args.secure_cookie, args.release_upstream, host_gateway, repository_upstream)
+        from ki2ci_stable import Channel
+        channel = Channel(args.release_candidates or store.root/'release-candidates', args.publication_root)
+        handler = make_handler(store, args.upstream, origins, args.secure_cookie, args.release_upstream,
+                               host_gateway, repository_upstream, channel)
         print('KIKI authenticated web service ready', flush=True)
         with AuthHTTPServer((args.bind, args.port), handler) as server:
             signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown,daemon=True).start())

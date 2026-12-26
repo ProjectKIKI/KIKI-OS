@@ -2,6 +2,7 @@
 """Immutable candidate library and serialized ISO jobs, separate from the compiler."""
 from __future__ import annotations
 import argparse
+from contextlib import ExitStack
 import datetime as dt
 import hashlib
 import html
@@ -26,6 +27,7 @@ import urllib.parse
 import urllib.request
 import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ki2storage
 from ki2cpu import PROFILES as CPU_PROFILES, availability as cpu_availability, validate_selection as validate_cpu_selection
 import ki2release_views as views
 import ki2origins
@@ -46,7 +48,7 @@ def save(path,value):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     temp=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
     try:
-        with temp.open('x',encoding='utf-8') as stream:
+        with temp.open('x',encoding='utf-8',newline='\n') as stream:
             stream.write(json.dumps(value,ensure_ascii=False,indent=2)+'\n')
             stream.flush();os.fsync(stream.fileno())
         temp.replace(path)
@@ -96,7 +98,7 @@ def result_panel(kind,r):
               ('실제 설치','검증 완료' if r['fresh_install_tested'] else '미검증'),
               ('GDM/Wayland 로그인','검증 완료' if r['gdm_login_tested'] else '미검증'),
               ('Secure Boot 서명','서명됨' if r['secure_boot_signed'] else '미서명'),('검증 범위',r['validation'])]
-    elif kind.startswith('update-'):rows=[(k,json.dumps(v,ensure_ascii=False) if isinstance(v,(list,dict)) else v) for k,v in r.items()]
+    elif kind=='pipeline' or kind.startswith('update-'):rows=[(k,json.dumps(v,ensure_ascii=False) if isinstance(v,(list,dict)) else v) for k,v in r.items()]
     elif kind=='source':rows=[('소스 SHA-256',r['sha256']),('검증 범위',r['validation'])]
     elif kind=='snapshot':rows=[('보관 버전',r['snapshot_id']),('고정 패키지',f"{r['packages']}개"),('검증 범위',r['scope'])]
     elif kind=='release':rows=[('릴리즈',r['release_version']),('고정 스냅샷',r['snapshot']),('CPU 대상',CPU_PROFILES[r['cpu_profile']]['label']),('패키지',f"{r['packages']}개"),('변경한 패키지',f"{r['changed_packages']}개"),('검증 범위',r['validation'])]
@@ -252,6 +254,7 @@ class Library:
                for p in (root/'build/ki2ci/jobs').glob('*/metadata.json')}
         for metadata in sorted(paths):
             j=read(metadata)
+            if j.get('pipeline')=='candidate':continue  # isolated pipeline imports only its explicit outputs
             if j.get('update_plan'):continue  # Maintenance candidates require their own VM validation and promotion gate.
             if j.get('status')!='succeeded' or not j.get('package') or j['id'] in imported:continue
             git_source=j.get('source',{}) if j.get('source',{}).get('kind')=='git' else None
@@ -316,6 +319,7 @@ class Library:
         return name
 
     def snapshot(self,name,selection,scope):
+        if 'linux-kubernetes' in selection:raise ValueError('Kubernetes 전용 커널은 일반 스냅샷에 포함할 수 없습니다.')
         if not valid_id(name):raise ValueError('버전 이름은 영문·숫자·점·밑줄·하이픈으로 64자까지 입력하세요.')
         binaries={n:self.catalog['binaries'][s] for n,s in selection.items()}
         if any(n!=r['name'] for n,r in binaries.items()):raise ValueError('패키지 이름과 버전 선택이 일치하지 않습니다.')
@@ -341,7 +345,7 @@ class Library:
         subprocess.run(['openssl','pkey','-in',str(key),'-pubout','-out',str(directory/'candidate.pub')],check=True,capture_output=True)
         self.repo.sign_metadata_file(directory/'repo/metadata.x86_64.json',key)
         if not self.repo.verify_metadata_file(directory/'repo/metadata.x86_64.json',directory/'candidate.pub'):raise ValueError('후보 메타데이터 서명 검사 실패')
-        result={'id':name,'created_at':now(),'packages':selection,'source_pins':{n:{'sha256':r.get('source',{}).get('sha256'),'url':r.get('source',{}).get('url'),'version':r['version']} for n,r in binaries.items()},'validation_scope':scope,'kernel':'6.1.187','release_ready':False,'fresh_install_tested':False,'signing_scope':'후보 전용 Ed25519 키 · 공식 릴리스 아님','index_sha256':sha(directory/'repo/index.x86_64.json'),'metadata_sha256':sha(directory/'repo/metadata.x86_64.json')}
+        result={'id':name,'created_at':now(),'packages':selection,'source_pins':{n:{'sha256':r.get('source',{}).get('sha256'),'url':r.get('source',{}).get('url'),'version':r['version']} for n,r in binaries.items()},'validation_scope':scope,'kernel':binaries.get('linux',{}).get('version','6.1.187'),'release_ready':False,'fresh_install_tested':False,'signing_scope':'후보 전용 Ed25519 키 · 공식 릴리스 아님','index_sha256':sha(directory/'repo/index.x86_64.json'),'metadata_sha256':sha(directory/'repo/metadata.x86_64.json')}
         save(directory/'manifest.json',result);directory.rename(final);return result
 
     def snapshots(self):return [read(p) for p in sorted((self.root/'snapshots').glob('*/manifest.json')) if not p.parent.name.startswith('.')]
@@ -373,8 +377,12 @@ class Library:
                 if kind=='update-promote' and row['status']!='validated':raise ValueError('서명된 VM 검증을 먼저 통과해야 합니다.')
             if any(j['kind']==kind and j['values']==values and j['status'] in {'pending','running'} for j in self.jobs()):raise ValueError('이미 같은 요청이 대기 중입니다.')
             j={'id':uuid.uuid4().hex,'kind':kind,'status':'pending','phase':'대기','created_at':now(),'values':values,'result':None}
+            j['preflight']=ki2storage.preflight(ki2storage.release_request(self,kind,values))
             self.update(j);(self.root/'jobs'/j['id']/'log.txt').write_text('',encoding='utf-8');self.pending.put(j['id']);return j
-        if kind=='release':values=self.releases.validate_registration(values)
+        if kind=='pipeline':
+            import ki2pipeline
+            values=ki2pipeline.plan(self,values)
+        elif kind=='release':values=self.releases.validate_registration(values)
         elif kind=='iso':
             snapshot=values.get('snapshot','');profile=values.get('profile','')
             if not valid_id(snapshot) or not (self.root/'snapshots'/snapshot/'manifest.json').exists():raise ValueError('검증된 스냅샷을 선택하세요.')
@@ -386,6 +394,7 @@ class Library:
             if not valid_id(values['release_version']):raise ValueError('OS 버전은 영문·숫자·점·밑줄·하이픈으로 64자까지 입력하세요.')
             self.releases.iso_allowed(values['release_version'],values['cpu_profile'],snapshot)
             manifest=read(self.root/'snapshots'/snapshot/'manifest.json')
+            if 'linux-kubernetes' in manifest['packages']:raise ValueError('Kubernetes 전용 후보는 일반 ISO로 만들 수 없습니다.')
             validate_cpu_selection(values['cpu_profile'],[self.catalog['binaries'][key] for key in manifest['packages'].values()])
             version_path=self.root/'release-versions'/values['release_version']/'manifest.json'
             version=read(version_path) if version_path.exists() else {'schema':'kiki-os-version-v2','version':values['release_version'],'targets':{},'created_at':now()}
@@ -402,11 +411,16 @@ class Library:
             binary=self.catalog['binaries'].get(values.get('binary',''))
             if not binary or not re.fullmatch('[0-9a-f]{64}',binary.get('source',{}).get('sha256','')):raise ValueError('공식 URL과 고정 SHA가 있는 소스만 내려받을 수 있습니다.')
         else:raise ValueError('지원되지 않는 작업')
+        preflight=ki2storage.preflight(ki2storage.release_request(self,kind,values))
         if kind=='iso' and not pin:
             pins[values['cpu_profile']]={'snapshot':snapshot,'snapshot_manifest_sha256':sha(self.root/'snapshots'/snapshot/'manifest.json')}
             version.update(schema='kiki-os-version-v2',targets=pins)
             save(version_path,version)
         j={'id':uuid.uuid4().hex,'kind':kind,'status':'pending','phase':'대기','created_at':now(),'values':values,'result':None}
+        j['preflight']=preflight
+        if kind=='iso':
+            import ki2clouddeploy
+            ki2clouddeploy.pin_automatic(self,j)
         self.update(j);(self.root/'jobs'/j['id']/'log.txt').write_text('',encoding='utf-8');self.pending.put(j['id']);return j
 
     def run(self,command,job,cwd=None):
@@ -536,8 +550,13 @@ class Library:
         for j in reversed(self.jobs()):
             if j['status']=='running':self.update(j,status='interrupted',phase='서비스 재시작으로 중단됨',finished_at=now())
             elif j['status']=='pending':self.pending.put(j['id'])
+        import ki2pipeline_signing
         def worker():
             while not self.stop.is_set():
+                try:
+                    ki2pipeline_signing.tick(self)
+                except Exception as exc:
+                    save(self.root/'signing-reconciliation-error.json', {'at':now(),'error':str(exc)})
                 try:job_id=self.pending.get(timeout=10)
                 except queue.Empty:
                     try:self.synchronize()
@@ -546,9 +565,25 @@ class Library:
                     except Exception as e:save(self.root/'updates/error.json',{'at':now(),'error':str(e)})
                     continue
                 j=self.job(job_id)
+                if j['status']!='pending':
+                    self.pending.task_done()
+                    continue
+                leases=ExitStack()
                 try:
-                    self.update(j,status='running',phase='입력 검증',started_at=now())
+                    if (self.root/'maintenance.json').exists():raise ValueError('스토리지 유지보수 중입니다.')
+                    j['capacity']=leases.enter_context(ki2storage.capacity(ki2storage.release_request(self,j['kind'],j['values'])))
+                    self.update(j,status='running',phase=j['phase'] if j.get('started_at') else '입력 검증',
+                                started_at=j.get('started_at') or now())
                     if j['kind'].startswith('update-'):result=self.updates.action(j['kind'],j)
+                    elif j['kind']=='pipeline':
+                        import ki2pipeline
+                        result=ki2pipeline.execute(self,j)
+                        if result is None:
+                            self.update(j,status='pending')
+                            timer=threading.Timer(3,self.pending.put,args=(job_id,))
+                            timer.daemon=True
+                            timer.start()
+                            continue
                     elif j['kind']=='iso':result=self.iso_job(j)
                     elif j['kind']=='release':result=self.releases.register_job(j)
                     elif j['kind']=='source':result=self.source_job(j)
@@ -564,9 +599,17 @@ class Library:
                         for r in records:
                             if sha(self.root/'objects'/r['sha256'])!=r['sha256']:raise ValueError('보관 파일 SHA 불일치: '+r['file'])
                         result={'passed':True,'objects_checked':len(records),'binaries':len(self.catalog['binaries']),'sources':len(self.catalog['sources'])}
+                    if (getattr(self, 'artifact_signing', None) and j['kind']=='pipeline'
+                            and j['values']['mode'] in ki2pipeline_signing.MODES):
+                        result['auto_signing'] = self.artifact_signing[1]
                     self.update(j,status='succeeded',phase='완료',result=result,finished_at=now())
-                except Exception as e:self.update(j,status='failed',phase='실패',error=str(e),finished_at=now())
-                finally:self.pending.task_done()
+                except Exception as e:
+                    self.update(j,status='failed',failed_phase=j.get('phase'),phase='실패',error=str(e),finished_at=now())
+                    with (self.root/'jobs'/job_id/'log.txt').open('a',encoding='utf8') as log:
+                        print('[실패]',j['failed_phase'],str(e),file=log)
+                finally:
+                    leases.close()
+                    self.pending.task_done()
         threading.Thread(target=worker,daemon=True).start()
         import ki2clouddeploy
         ki2clouddeploy.start(self)
@@ -599,6 +642,13 @@ def make_handler(lib):
             if not self.allowed():return
             p=urllib.parse.urlsplit(self.path);query=urllib.parse.parse_qs(p.query)
             try:
+                if p.path=='/api/releases/storage':
+                    with ki2storage.ledger() as (_,busy):
+                        rows=ki2storage.volumes([(name,lib.root/folder,0) for name,folder in
+                            [('ISO','jobs'),('패키지','objects'),('후보','snapshots'),('회귀 검사','tmp')]],
+                            ki2storage.budget(lib.root,'iso')[1],busy)
+                    self.reply(200,json.dumps(rows).encode(),'application/json')
+                    return
                 if p.path in {'/releases/validation','/api/releases/validation'}:
                     import ki2validation
                     if p.path.startswith('/api/'):
@@ -665,6 +715,15 @@ def make_handler(lib):
                 length=int(self.headers.get('Content-Length','0'))
                 if not 0<length<=(131072 if self.path.startswith('/releases/') else 32768):raise ValueError('올바르지 않은 요청 크기')
                 data={k:v[0] for k,v in urllib.parse.parse_qs(self.rfile.read(length).decode('utf-8'),max_num_fields=16).items()}
+                cloud_job=re.fullmatch(r'/iso-build/jobs/([0-9a-f]{32})/openstack',self.path)
+                if cloud_job:
+                    if self.headers.get('X-KIKI-Role')!='admin':self.reply(403,b'');return
+                    import ki2clouddeploy
+                    ki2clouddeploy.enqueue(lib,cloud_job[1],data,self.headers.get('X-KIKI-Actor',''))
+                    self.redirect('/iso-build/jobs/'+cloud_job[1]);return
+                if self.path=='/releases/pipeline':
+                    job=lib.submit('pipeline',data)
+                    self.redirect('/iso-build/jobs/'+job['id']);return
                 if self.path=='/updates/check':
                     lib.submit('update-check',{'base':lib.updates.config().get('baseline','')});self.redirect('/updates');return
                 if self.path=='/updates/security/check':
@@ -719,8 +778,12 @@ def make_handler(lib):
                     body="<div class='panel'><h2>저장소 배포 보류</h2><ul>"+''.join('<li>'+esc(job)+': '+esc(r['error'])+'</li>' for job,r in rejected[-10:])+"</ul></div>"+body
             return render('소스·바이너리 버전 관리',views.version_panel(lib)+body)
         def job_page(self,j):
-            labels={'iso':'설치 ISO 생성','source':'공식 소스 확보','snapshot':'버전 스냅샷 보관','sync':'보관 파일 SHA 검사','release':'릴리즈 구성 등록','update-check':'새 버전 확인','update-security':'CVE 취약점 확인','update-prepare':'업데이트 후보 준비','update-promote':'안정 업데이트 승격'}
+            labels={'pipeline':'후보 빌드 및 경로 검증','iso':'설치 ISO 생성','source':'공식 소스 확보','snapshot':'버전 스냅샷 보관','sync':'보관 파일 SHA 검사','release':'릴리즈 구성 등록','update-check':'새 버전 확인','update-security':'CVE 취약점 확인','update-prepare':'업데이트 후보 준비','update-promote':'안정 업데이트 승격'}
             body=f"<div class='panel'><h2>{labels[j['kind']]}</h2><p><code>{j['id']}</code></p><p id='release-job-phase'>{esc(j['phase'])}</p><p>{esc(j.get('error',''))}</p>"
+            body+=ki2storage.job_report(j)
+            if j['kind']=='pipeline':
+                import ki2pipeline
+                body+=ki2pipeline.details(lib,j)
             if j.get('result'):
                 r=j['result'];body+=result_panel(j['kind'],r)
                 if j['kind']=='iso':body+=f"<p><a href='/iso-build/jobs/{j['id']}/file'>ISO 다운로드</a> · <a href='/iso-build/jobs/{j['id']}/sha256'>SHA-256 다운로드</a> · <a href='/iso-build/jobs/{j['id']}/report'>검증 명세</a></p>"
@@ -730,17 +793,22 @@ def make_handler(lib):
                 else:body+="<a href='/versions'>버전 목록으로</a>"
             cloud_file=lib.root/'jobs'/j['id']/'cloud-deploy.json'
             cloud=read(cloud_file) if cloud_file.is_file() else {}
-            cloud_config=Path(os.environ.get('KI2_CLOUD_DEPLOY_CONFIG',str(lib.root/'cloud-deploy-config.json')))
-            try:auto_enabled=cloud_config.is_file() and read(cloud_config).get('enabled') is True
-            except (OSError,ValueError):auto_enabled=False
-            cloud_eligible=j['kind']=='iso' and (j.get('result') or {}).get('cloud_install_supported') and j['values'].get('profile')=='gnome50'
+            import ki2clouddeploy
+            waiting=False
             if cloud:
-                cloud_labels={'queued':'자동 배포 대기','creating':'VM 생성','installing':'무인 설치','cutover':'설치 디스크로 전환','validating':'첫 디스크 부팅 검사','rebooting':'재부팅 검사','passed':'실제 설치 검증 통과','failed':'검증 실패','needs-review':'점검 필요 · VM 보존'}
-                body+=f"<h2>OpenStack 자동 설치·검증</h2><p>{esc(cloud_labels.get(cloud.get('status'),cloud.get('status')))} · {esc(cloud.get('phase',''))}</p><p>설치 VM: <code>{esc(cloud.get('installerVmId',''))}</code><br>설치된 VM: <code>{esc(cloud.get('runtimeVmId',''))}</code></p><p>{esc(cloud.get('error') or '')}</p><p><a href='/iso-build/jobs/{j['id']}/cloud-report'>VM 검증 보고서</a></p>"
-            elif cloud_eligible:
-                body+="<p>서명된 OpenStack 무인 설치 지원 · "+('자동 배포 요청 준비 중' if auto_enabled else '자동 배포 설정 대기')+"</p>"
+                cloud_labels={'waiting-space':'전송 공간 대기','queued':'시험 배포 대기','creating':'VM 생성','installing':'무인 설치','cutover':'설치 디스크로 전환','validating':'첫 디스크 부팅 검사','rebooting':'재부팅 검사','passed':'실제 설치 검증 통과','failed':'검증 실패','needs-review':'점검 필요 · 자원 상태 확인'}
+                cloud_labels.update(detaching='시험 디스크 분리',updating='서명 업데이트 준비',
+                                    applying='업데이트 재부팅 검사',cleaning='시험 자원 정리',removing='볼륨 삭제 확인')
+                body+=f"<h2>OpenStack 자동 설치·검증</h2><p>{esc(cloud_labels.get(cloud.get('status'),cloud.get('status')))} · {esc(cloud.get('phase',''))}</p><p>설치 VM: <code>{esc(cloud.get('installerVmId') or '미생성')}</code><br>설치된 VM: <code>{esc(cloud.get('runtimeVmId') or '미생성')}</code></p><p>{esc(cloud.get('error') or '')}</p><p><a href='/iso-build/jobs/{j['id']}/cloud-report'>VM 검증 보고서</a></p>"
+                cleanup=cloud.get('cleanupStatus')
+                body+="<p>자원 정리 상태 · "+esc({'confirmed':'VM·볼륨 삭제 확인','pending':'대기','preserved':'점검을 위해 보존'}.get(cleanup,cleanup or '확인 필요'))+"</p>"
+                if cloud.get('status')=='passed' and cloud.get('update') and cleanup=='confirmed':
+                    body+='<p>SSH 부팅·재부팅 통과 · firewalld 12 → 13 적용 · 업데이트 후 OpenSCAP 9/9 통과</p>'
+            else:
+                panel,waiting=ki2clouddeploy.panel(lib,j,self.headers.get('X-KIKI-Role')=='admin')
+                body+=panel
             log=(lib.root/'jobs'/j['id']/'log.txt').read_text(encoding='utf-8',errors='replace')[-60000:]
-            refresh=j['status'] in {'pending','running'} or bool(cloud and cloud.get('status') not in {'passed','failed','needs-review'}) or bool(cloud_eligible and auto_enabled and not cloud)
+            refresh=j['status'] in {'pending','running'} or bool(cloud and cloud.get('status') not in {'passed','failed','needs-review'}) or waiting
             return render('ISO·소스 작업 상세',body+f"</div><div class='panel'><h2>실행 로그</h2><p>컴파일러·도구 출력은 원문으로 표시합니다.</p><pre>{esc(log)}</pre></div>",refresh)
     return Handler
 
@@ -753,7 +821,18 @@ def main():
     p.add_argument('--native-packages',type=Path,default=Path('/native-packages'));p.add_argument('--port',type=int,default=8094)
     p.add_argument('action',choices=['serve','sync','iso']);p.add_argument('--snapshot',default='baseline-6.1.187');p.add_argument('--profile',default='gnome50')
     p.add_argument('--release-version',default='');p.add_argument('--cpu-profile',default='x86_64')
-    args=p.parse_args();os.umask(0o077);lib=Library(args.store,args.backend,args.baseline,args.sources,args.native_packages,args.legacy_backend)
+    p.add_argument('--artifact-signing-state',type=Path)
+    p.add_argument('--artifact-signing-key')
+    args=p.parse_args()
+    if bool(args.artifact_signing_state)!=bool(args.artifact_signing_key):
+        p.error('Both artifact signing options are required')
+    os.umask(0o077);lib=Library(args.store,args.backend,args.baseline,args.sources,args.native_packages,args.legacy_backend)
+    if args.artifact_signing_state:
+        from ki2ci_signing import SigningStore
+        store = SigningStore(args.artifact_signing_state)
+        if not store.path.is_file() or not re.fullmatch('[a-f0-9]{64}',args.artifact_signing_key):
+            p.error('An existing signing database and SHA-256 key fingerprint are required')
+        lib.artifact_signing = (store,args.artifact_signing_key)
     os.environ['TMPDIR']=str(lib.root/'tmp');tempfile.tempdir=str(lib.root/'tmp')
     import fcntl
     lease=(lib.root/'worker.lock').open('a+b')
