@@ -224,7 +224,7 @@ def hidden(csrf, next_path='/'):
 
 
 def make_handler(store, upstream, origins, secure=False, release_upstream=None, host_gateway=None,
-                 repository_upstream=None, stable_channel=None):
+                 repository_upstream=None, stable_channel=None, oidc=None):
     import ki2artifact_signing as artifact_signing
     import ki2sign_service
     service_path = os.environ.get('KIKI_SIGNING_SERVICE_CONFIG')
@@ -311,7 +311,9 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
             try:
                 jar = SimpleCookie(self.headers.get('Cookie', ''))
                 token = jar[COOKIE].value if COOKIE in jar else ''
-                return token if re.fullmatch(r'[A-Za-z0-9_-]{43}', token) else ''
+                if re.fullmatch(r'[A-Za-z0-9_-]{43}', token) and (not oidc or oidc.session_allowed(token)):
+                    return token
+                return ''
             except CookieError:
                 return ''
 
@@ -383,6 +385,8 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
             if setup:
                 content += '<small>15자 이상. 긴 문장 형태의 비밀번호를 사용할 수 있습니다.</small><label for="confirm">비밀번호 확인</label><input id="confirm" name="confirm" type="password" autocomplete="new-password" required minlength="15" maxlength="1024">'
             content += '<button type="submit">'+('관리자 계정 등록' if setup else '로그인')+'</button></form>'
+            if not setup and oidc and oidc.links.generation() is not None:
+                content += '<a href="/sso/login">SSO 로그인</a>'
             content += '<p>설정 코드는 SSH로 접속한 서버의 <code>auth/state/setup-code</code> 파일에 있습니다. 등록 후 자동으로 폐기됩니다.</p>' if setup else '<p>세션은 30분 동안 활동이 없으면 만료됩니다.</p>'
             self.reply(status, page('관리자 계정 등록' if setup else '로그인', content), extra=[('Set-Cookie', new_cookie)] if new_cookie else [])
 
@@ -403,6 +407,18 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
             if not self.valid_request():
                 return
             path = urlsplit(self.path).path
+            if oidc and path in {'/sso/login', '/sso/callback'}:
+                try:
+                    if path == '/sso/login':
+                        destination, cookie = oidc.start()
+                    else:
+                        token = oidc.finish(self.path, self.headers.get('Cookie', ''), store)
+                        destination, cookie = '/', self.cookie(token)
+                except Exception:
+                    self.error(403, 'SSO 로그인에 실패했습니다. 기존 로그인 화면에서 다시 시도하세요.')
+                    return
+                self.redirect(destination, cookie)
+                return
             from ki2ci_theme import BRAND_ASSETS, brand_asset
             if path in BRAND_ASSETS:
                 asset = brand_asset(path)
@@ -550,7 +566,9 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
                 if not accepted:
                     store.limited(peer, failure=True)
                     store.audit('authentication_failed')
-                    self.login_page(path == '/setup', '입력한 인증 정보를 확인해 주세요.' if path == '/setup' else '비밀번호가 틀렸습니다. 아이디와 비밀번호를 확인해 주세요.', 401)
+                    message = ('입력한 인증 정보를 확인해 주세요.' if path == '/setup'
+                               else '비밀번호가 틀렸습니다. 아이디와 비밀번호를 확인해 주세요.')
+                    self.login_page(path == '/setup', message, 401)
                     return
                 store.revoke(self.token())
                 try:
@@ -844,6 +862,7 @@ def main():
     parser.add_argument('--public-repository-config', type=Path, default=Path(__file__).with_name('ki2repository-public.json'),
                         help='Optional read-only /ki2/ upstream configuration; no other route becomes public')
     parser.add_argument('--origin', action='append')
+    parser.add_argument('--oidc-config', type=Path, help='Optional OIDC settings file')
     parser.add_argument('--secure-cookie', action='store_true')
     parser.add_argument('--slirp-network', action='store_true',
                         help='Use the pinned isolated slirp address 10.0.2.100 and host gateway 10.0.2.2')
@@ -876,8 +895,12 @@ def main():
             repository_upstream = json.loads(args.public_repository_config.read_text())['upstream']
         from ki2ci_stable import Channel
         channel = Channel(args.release_candidates or store.root/'release-candidates', args.publication_root)
+        oidc = None
+        if args.oidc_config:
+            from ki2sso_oidc import OIDC
+            oidc = OIDC.from_file(args.oidc_config, 'build', origins)
         handler = make_handler(store, args.upstream, origins, args.secure_cookie, args.release_upstream,
-                               host_gateway, repository_upstream, channel)
+                               host_gateway, repository_upstream, channel, oidc=oidc)
         print('KIKI authenticated web service ready', flush=True)
         with AuthHTTPServer((args.bind, args.port), handler) as server:
             signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown,daemon=True).start())
