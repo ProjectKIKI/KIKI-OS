@@ -5,7 +5,7 @@ root=a.work/'kernel';tree=root/'source';build=root/'build';dest=root/'dest'
 recipe=a.ki2build.load_recipes(a.repo/'distro/recipes')['linux'];archive=a.repo/'dist/sources/linux-6.1.187.tar.xz';assert a.ki2build.file_sha256(archive)==recipe.source['sha256']
 if not tree.exists():
  tree.mkdir(parents=True)
- with tarfile.open(archive) as t:t.extractall(tree)
+ with tarfile.open(archive) as t:t.extractall(tree, filter="data")
 src=next(tree.iterdir());build.mkdir(exist_ok=True)
 config=Path(__file__).with_name('installed-kernel.config');original=config.read_text();updated=original.replace('# CONFIG_FUSE_FS is not set','CONFIG_FUSE_FS=y');assert updated!=original
 if not (build/'.config').exists():(build/'.config').write_text(updated)

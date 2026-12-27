@@ -24,7 +24,7 @@ for name,project,ref in items:
   with tarfile.open(path) as t:
    for m in t:
     if m.name.startswith('/') or '..' in Path(m.name).parts:raise ValueError('unsafe source archive')
-   t.extractall(root)
+   t.extractall(root, filter="data")
  record=dict(name=name,url=url,file=str(path),sha256=digest,commit=commit,metadata_commit='da39a00d43df80bcf17898c2ebf7035df59a6a39')
  records=[r for r in records if r['name']!=name]+[record];(out/'sources.json').write_text(json.dumps(records,indent=2)+'\n');print('Verified',name,flush=True)
  if name.startswith('portal-'):

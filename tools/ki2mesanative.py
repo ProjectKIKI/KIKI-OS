@@ -12,6 +12,20 @@ import subprocess
 import tarfile
 import urllib.request
 import ki2sessioncandidate as c
+
+def install_wheel_files(wheel, root):
+    root = root.resolve()
+    for entry in wheel.infolist():
+        path = root / entry.filename
+        if not path.resolve().is_relative_to(root) or path.is_symlink():
+            raise ValueError("wheel path outside installation")
+        if entry.is_dir():
+            path.mkdir(parents=True, exist_ok=True)
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with wheel.open(entry) as src, path.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+
 from ki2stage3candidate import read_manifest
 
 OLD_WORK=c.WORK
@@ -71,7 +85,7 @@ def sources():
     asset=next(a for a in data['urls'] if a['filename'].endswith('py3-none-any.whl'))
     wheel=out/asset['filename'];records.append(dict(name='host-mako',version='1.3.10',**fetch(asset['url'],wheel,asset['digests']['sha256'])))
     import zipfile
-    with zipfile.ZipFile(wheel) as z:z.extractall(c.VENV/'lib/python3.9/site-packages')
+    with zipfile.ZipFile(wheel) as z:install_wheel_files(z,c.VENV/'lib/python3.9/site-packages')
     c.save(c.TARGET/'source-lock.json',dict(sources=records,mesa_sha256_authority='https://docs.mesa3d.org/relnotes/25.2.7.html',llvm_sha256_authority='Official LLVM GitHub release asset digest'))
     for name,archive in [('mesa','mesa-25.2.7.tar.xz'),('llvm','llvm-project-21.1.8.src.tar.xz')]:
         dest=c.WORK/'source'/name;dest.mkdir(parents=True,exist_ok=False)
@@ -80,7 +94,7 @@ def sources():
                 parts=Path(member.name).parts
                 if member.name.startswith('/') or '..' in parts:raise ValueError('Unsafe source member')
                 if name=='llvm' and len(parts)>1 and parts[1] not in ['llvm','cmake','third-party']:continue
-                t.extract(member,dest)
+                t.extract(member,dest,filter="data")
     print('Mesa and LLVM official source SHA checks passed; sources extracted',flush=True)
 
 def signatures():
@@ -108,7 +122,7 @@ def host_python():
         else:asset=next(a for a in choices if 'cp39-cp39-manylinux' in a['filename'] and a['filename'].endswith('x86_64.whl'))
         wheel=c.WORK/'sources'/asset['filename']
         records.append(dict(name=name,version=version,**fetch(asset['url'],wheel,asset['digests']['sha256'])))
-        with zipfile.ZipFile(wheel) as z:z.extractall(c.VENV/'lib/python3.9/site-packages')
+        with zipfile.ZipFile(wheel) as z:install_wheel_files(z,c.VENV/'lib/python3.9/site-packages')
     c.save(c.TARGET/'validation/host-python-additions.json',dict(host_only=True,packages=records))
     print('Locked host-only Python dependencies staged',flush=True)
 

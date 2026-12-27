@@ -38,7 +38,7 @@ def build(name):
     if not src.exists():
         src.mkdir(parents=True)
         with tarfile.open(archive) as t:
-            t.extractall(src)
+            t.extractall(src, filter="data")
     src = next(p for p in src.iterdir() if p.is_dir())
     patches=[]
     if name=='evolution-data-server':

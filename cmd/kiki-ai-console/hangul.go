@@ -135,7 +135,11 @@ func (h *hangulComposer) pending() string {
 	if h.v < 0 {
 		return string(choseong[h.l])
 	}
-	return string(rune(0xAC00 + (h.l*21+h.v)*28 + h.t))
+	code := 0xAC00 + (h.l*21+h.v)*28 + h.t
+	if code < 0xAC00 || code > 0xD7A3 {
+		return ""
+	}
+	return string(rune(code))
 }
 
 func (h *hangulComposer) flush() {

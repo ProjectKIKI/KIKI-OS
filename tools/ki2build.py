@@ -1124,7 +1124,8 @@ def recipe_commands(recipe: Recipe, env: dict[str, str]) -> list[str]:
         if values:
             explicit.extend(values)
     if explicit:
-        return [format_command(command, env) for command in explicit]
+        # Expand variables in the shell, never splice values into shell source.
+        return list(explicit)
     return default_commands(recipe, env)
 
 
@@ -1266,10 +1267,7 @@ def extract_archive(archive: Path, target: Path) -> None:
     if tarfile.is_tarfile(archive):
         with tarfile.open(archive) as tar:
             check_archive_case_collisions(tar.getnames(), target)
-            try:
-                tar.extractall(target, filter="data")
-            except TypeError:
-                tar.extractall(target)
+            tar.extractall(target, filter="data")
         return
     raise Ki2Error(f"unsupported archive format: {archive}")
 
@@ -1301,7 +1299,11 @@ def run_shell(command: str, env: dict[str, str], cwd: Path, dry_run: bool) -> No
         return
     merged_env = os.environ.copy()
     merged_env.update(env)
-    subprocess.run(command, shell=True, cwd=cwd, env=merged_env, check=True)
+    tools = Path(os.environ.get("KI2_SECURITY_TOOLS", "/work/build/ki2ci/security-tools"))
+    if (tools / "go/bin/go").is_file():
+        merged_env["PATH"] = str(tools / "go/bin") + os.pathsep + merged_env["PATH"]
+    # Recipes are trusted shell programs. Pass the script as a single argument.
+    subprocess.run(["/bin/sh", "-c", command], cwd=cwd, env=merged_env, check=True)
 
 
 SOURCE_COPY_IGNORE_NAMES = {

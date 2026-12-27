@@ -36,7 +36,7 @@ def inspect_source(name):
     dest=c.WORK/'desktop-build'/name/'source'
     if not dest.exists():
         dest.mkdir(parents=True)
-        with tarfile.open(s['file']) as t:t.extractall(dest)
+        with tarfile.open(s['file']) as t:t.extractall(dest, filter="data")
     root=next(x for x in dest.iterdir() if x.is_dir())
     out=c.TARGET/'inputs/meson-inspect'/name;out.mkdir(exist_ok=True,parents=True)
     for f in ['meson.build','meson_options.txt','meson.options','CMakeLists.txt','configure.ac']:
@@ -65,7 +65,7 @@ def main():
         src=c.WORK/'desktop-build'/name/'source'
         if not src.exists():
             src.mkdir(parents=True)
-            with tarfile.open(s['file']) as t:t.extractall(src)
+            with tarfile.open(s['file']) as t:t.extractall(src, filter="data")
         root=next(x for x in src.iterdir() if x.is_dir())
         for n in ['meson.options','meson_options.txt','meson.build']:
             if (root/n).exists():

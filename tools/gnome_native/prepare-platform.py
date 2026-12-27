@@ -21,7 +21,7 @@ def fetch(name,url,expected=None,origin=None):
     root=work/name/'source'
     if not root.exists():
         root.mkdir(parents=True)
-        with tarfile.open(path) as archive:archive.extractall(root)
+        with tarfile.open(path) as archive:archive.extractall(root, filter="data")
     records[:]=[r for r in records if r['name']!=name]
     records.append(dict(name=name,url=url,sha256=digest,file=str(path),upstream=origin,
                         verification='Pinned upstream commit/archive; HTTPS SHA-256 recorded'))

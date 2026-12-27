@@ -381,30 +381,62 @@ func repoIndexCommand(repoPath string) error {
 		return index.Packages[i].File < index.Packages[j].File
 	})
 
-	outPath := filepath.Join(repoPath, "index.yaml")
+	root, err := os.OpenRoot(repoPath)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	data, err := yaml.Marshal(&index)
 	if err != nil {
 		return fmt.Errorf("marshal index.yaml: %w", err)
 	}
-	if err := os.WriteFile(outPath, data, 0o644); err != nil {
+	tmp, err := os.CreateTemp(repoPath, ".index-*")
+	if err != nil {
+		return err
+	}
+	name := filepath.Base(tmp.Name())
+	defer root.Remove(name)
+	if _, err = tmp.Write(data); err == nil {
+		err = tmp.Chmod(0644)
+	}
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err := root.Rename(name, "index.yaml"); err != nil {
 		return fmt.Errorf("write index.yaml: %w", err)
 	}
 	return nil
 }
 
 func loadRepoIndex(repoRef string) (*RepoIndex, error) {
-	indexPath := repoRef
-	info, err := os.Stat(repoRef)
+	f, err := openRepoFile(repoRef)
 	if err != nil {
-		return nil, fmt.Errorf("cannot stat repo index path: %w", err)
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
 	}
 	if info.IsDir() {
-		indexPath = filepath.Join(repoRef, "index.yaml")
+		dir, err := os.OpenRoot(repoRef)
+		if err != nil {
+			return nil, err
+		}
+		defer dir.Close()
+		f, err = dir.Open("index.yaml")
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
 	}
-
-	data, err := os.ReadFile(indexPath)
+	data, err := io.ReadAll(f)
 	if err != nil {
-		return nil, fmt.Errorf("read index.yaml: %w", err)
+		return nil, err
 	}
 	var index RepoIndex
 	if err := yaml.Unmarshal(data, &index); err != nil {
@@ -484,8 +516,24 @@ func printInstallPlan(name string, plan []RepoPkg) {
 	}
 }
 
+func openRepoFile(path string) (*os.File, error) {
+	if path == "" {
+		return nil, os.ErrInvalid
+	}
+	dir, base := filepath.Split(filepath.Clean(path))
+	if dir == "" {
+		dir = "."
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.Open(base)
+}
+
 func calcSHA256(path string) (string, error) {
-	f, err := os.Open(path)
+	f, err := openRepoFile(path)
 	if err != nil {
 		return "", err
 	}
@@ -500,7 +548,7 @@ func calcSHA256(path string) (string, error) {
 
 // extractManifest pulls the top-level manifest.yaml out of a .bos tar.gz.
 func extractManifest(bosPath string) (*Manifest, error) {
-	f, err := os.Open(bosPath)
+	f, err := openRepoFile(bosPath)
 	if err != nil {
 		return nil, err
 	}

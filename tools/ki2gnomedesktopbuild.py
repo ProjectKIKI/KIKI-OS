@@ -129,7 +129,7 @@ def build(name, configure_only=False, refresh_dependencies=False, release_overri
     if not src.exists():
         src.mkdir(parents=True)
         with tarfile.open(archive) as t:
-            t.extractall(src)
+            t.extractall(src, filter="data")
     src = next(p for p in src.iterdir() if p.is_dir())
     patches = []
     if name == 'gnome-settings-daemon-schemas':

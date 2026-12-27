@@ -19,7 +19,7 @@ if not any(s.get('name')=='bzip2' for s in lock['sources']):lock['sources'].appe
 out=c.WORK/'desktop-build/bzip2';out.mkdir(exist_ok=True)
 src=out/'bzip2-1.0.8'
 if not src.exists():
-    with tarfile.open(archive) as t:t.extractall(out)
+    with tarfile.open(archive) as t:t.extractall(out, filter="data")
 dest=out/'dest';lib=dest/'usr/lib';lib.mkdir(exist_ok=True,parents=True)
 log=c.TARGET/'validation/bzip2-build.log'
 objects=[]

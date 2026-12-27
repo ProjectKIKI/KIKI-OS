@@ -109,7 +109,7 @@ def extract_tar(archive: Path, destination: Path) -> None:
             target = (destination / member.name).resolve()
             if target != root and root not in target.parents:
                 raise GraphicsError(f"unsafe archive member: {member.name}")
-        bundle.extractall(destination)
+        bundle.extractall(destination, filter="data")
 
 
 def install_brand_asset(repo_root: Path, output: Path) -> None:

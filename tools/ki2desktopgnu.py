@@ -44,7 +44,7 @@ def build(name):
   root=c.WORK/'desktop-build'/name;source=root/'source'
   if not source.exists():
    source.mkdir(parents=True)
-   with tarfile.open(s['file']) as t:t.extractall(source)
+   with tarfile.open(s['file']) as t:t.extractall(source, filter="data")
   src=next(x for x in source.iterdir() if x.is_dir())
   out=root/'build';out.mkdir(exist_ok=True);dest=root/'dest';dest.mkdir(exist_ok=True)
   shutil.copy2(c.WORK/'g-ir-compiler.real',out/'g-ir-compiler.real')

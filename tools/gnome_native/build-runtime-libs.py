@@ -11,7 +11,7 @@ for name in sys.argv[1:]:
     root=a.work/(name+'-runtime');tree=root/'source';dest=root/'dest'
     if not tree.exists():
         tree.mkdir(parents=True)
-        with tarfile.open(archive) as t:t.extractall(tree)
+        with tarfile.open(archive) as t:t.extractall(tree, filter="data")
     src=next(tree.iterdir())
     if name=='libxcrypt':
         old=next(v for v in index if v['name']==name);package=baseline/'packages/x86_64'/old['file']

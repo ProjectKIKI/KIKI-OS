@@ -223,7 +223,7 @@ func extractTarGz(archivePath, destination string) error {
 			if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
 				return err
 			}
-			mode := os.FileMode(header.Mode) & 0o777
+			mode := os.FileMode(header.Mode & 0o777)
 			mode &^= 0o6000
 			output, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 			if err != nil {

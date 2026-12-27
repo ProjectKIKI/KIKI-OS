@@ -128,6 +128,10 @@ func finalizeFile() {
 		if err := reporter.Advance(context.Background(), options.BuildID, "Signing", "Publishing"); err != nil {
 			fail(&reporter, options.BuildID, err)
 		}
+		if evidence.SizeBytes < 0 {
+			fail(&reporter, options.BuildID, fmt.Errorf("negative artifact size"))
+			return
+		}
 		report := supplychain.BuildReport{Phase: "Succeeded", Digest: evidence.Digest, SizeBytes: uint64(evidence.SizeBytes), MediaType: fileMediaType(options.PackageType), SBOMDigest: evidence.SBOMDigest, ScanDigest: evidence.ScanDigest, ProvenanceDigest: evidence.ProvenanceDigest, SignatureDigest: evidence.SignatureDigest}
 		if err := reporter.Report(context.Background(), options.BuildID, report); err != nil {
 			fail(&reporter, options.BuildID, err)

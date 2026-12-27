@@ -883,6 +883,47 @@ def scanner_cache(home):
 
 
 
+def audit_release_inventory(home, grype, env, tmp):
+    """Scan verified, pre-staged KI2 inventories without mounting any installer."""
+    directory = home / "inventory"
+    manifest = json.loads((directory / "verified.json").read_text())
+    # Reuse hash-verified immutable media. Recheck the mutable stable index below.
+    print("[inventory] snapshot verified at", dt.datetime.fromtimestamp(
+        manifest["checked"], dt.timezone.utc).isoformat(), flush=True)
+    import hashlib
+    from collections import Counter
+    results = {}
+    failed = False
+    for name in ("stable", "minimal", "gnome", "update"):
+        item = manifest[name]
+        bom = directory / (name + ".cdx.json")
+        raw = bom.read_bytes()
+        components = json.loads(raw)["components"]
+        if (hashlib.sha256(raw).hexdigest() != item["sha256"] or
+                not components or len(components) != item["verified"]):
+            raise ValueError("inventory integrity error: " + name)
+        if name == "stable":
+            import urllib.request
+            with urllib.request.urlopen("https://repo.kikios.kr/ki2/v1.3/stable/repo/index.x86_64.json",
+                                        timeout=30) as response:
+                if hashlib.sha256(response.read(8 << 20)).hexdigest() != item["source"]:
+                    raise ValueError("stable index changed, refresh inventory")
+        if item["sha256"] not in results:
+            output = Path(tmp) / (name + ".json")
+            with output.open("wb") as out:
+                subprocess.run([grype, "sbom:" + str(bom), "-q", "-o", "json"],
+                               env=env, stdout=out, check=True, timeout=900)
+            matches = json.loads(output.read_text())["matches"]
+            results[item["sha256"]] = Counter(m["vulnerability"]["severity"] for m in matches)
+            for pkg, count in Counter(m["artifact"]["name"] for m in matches).most_common(8):
+                print(f"[inventory] {name} {pkg} potential matches={count}", flush=True)
+        counts = results[item["sha256"]]
+        print(f"[inventory] {name} verified={len(components)} source={item['source']} "
+              f"CPE candidates (review backports): {dict(counts)}", flush=True)
+        failed |= bool(counts["High"] or counts["Critical"])
+    return failed
+
+
 def security_audit(repo_root: Path, *, strict_pins: bool = False) -> int:
     errors: list[str] = []
     warnings: list[str] = []
@@ -923,6 +964,12 @@ def security_audit(repo_root: Path, *, strict_pins: bool = False) -> int:
     env = dict(os.environ, GOMAXPROCS="2", SYFT_CHECK_FOR_APP_UPDATE="false",
                GRYPE_CHECK_FOR_APP_UPDATE="false", PYTHONDONTWRITEBYTECODE="1")
     if home.is_dir():
+        if (home / "go/bin/go").is_file():
+            env["PATH"] = str(home / "go/bin") + os.pathsep + env["PATH"]
+            env["GOTOOLCHAIN"] = "local"
+            subprocess.run(["go", "version"], env=env, check=True)
+        elif (home / ".ki2-managed-cache").is_file():
+            errors.append("managed Go toolchain missing")
         env.update(TRIVY_CACHE_DIR=str(home / "cache"), GRYPE_DB_CACHE_DIR=str(home / "grypedb"))
     with scanner_cache(home), tempfile.TemporaryDirectory(prefix="ki2-audit-") as tmp:
         sbom = str(Path(tmp) / "source.json")
@@ -971,6 +1018,12 @@ def security_audit(repo_root: Path, *, strict_pins: bool = False) -> int:
                 print(f"[scan] {name} exit={result.returncode}", flush=True)
                 if result.returncode:
                     errors.append(f"{name}: findings or scan failure ({result.returncode})")
+                if name == "grype" and (home / ".ki2-managed-cache").is_file():
+                    try:
+                        if audit_release_inventory(home, path, env, tmp):
+                            errors.append("KI2/ISO high or critical CPE candidates require review")
+                    except (KeyError, TypeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+                        errors.append(f"release scan incomplete: {exc}")
                 if name == "syft" and not json.loads(Path(sbom).read_text()).get("artifacts"):
                     errors.append("empty source SBOM")
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:

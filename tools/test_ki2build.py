@@ -22,6 +22,23 @@ SPEC.loader.exec_module(ki2build)
 
 
 class Ki2BuildTests(unittest.TestCase):
+    def test_recipe_keeps_environment_as_data(self):
+        recipe = SimpleNamespace(build={"commands": ['echo "${KI2_VERSION}"']})
+        value = 'version with "quotes" and $literal'
+        self.assertEqual(ki2build.recipe_commands(recipe, {"KI2_VERSION": value}),
+                         recipe.build["commands"])
+
+    def test_archive_rejects_special_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "source.tar"
+            with tarfile.open(archive, "w") as stream:
+                info = tarfile.TarInfo("special")
+                info.type = tarfile.FIFOTYPE
+                stream.addfile(info)
+            with self.assertRaises(tarfile.FilterError):
+                ki2build.extract_archive(archive, root / "output")
+
     def test_package_creation_rejects_crlf_account_database_before_writing(self):
         for name in ("passwd", "group", "shadow", "gshadow"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:

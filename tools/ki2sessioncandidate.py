@@ -76,7 +76,7 @@ def source(name):
         for m in tar.getmembers():
             if m.name.startswith('/') or '..' in Path(m.name).parts:
                 raise ValueError('unsafe source path')
-        tar.extractall(dest)
+        tar.extractall(dest, filter="data")
     directories = [p for p in dest.iterdir() if p.is_dir()]
     if len(directories) != 1:
         raise ValueError('expected one source directory')

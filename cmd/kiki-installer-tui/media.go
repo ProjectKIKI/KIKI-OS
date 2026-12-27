@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -31,12 +32,24 @@ func initialMediaProfile() string {
 	return "minimal-systemd"
 }
 
+func readInstallerConfig(path string) ([]byte, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, os.ErrInvalid
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.ReadFile(filepath.Base(path))
+}
+
 func mediaValue(section, key string) string {
 	path := os.Getenv("KIKI_INSTALLER_MEDIA_CATALOG")
 	if path == "" {
 		path = "/etc/kiki/installer-media.ini"
 	}
-	data, err := os.ReadFile(path)
+	data, err := readInstallerConfig(path)
 	if err != nil {
 		return ""
 	}

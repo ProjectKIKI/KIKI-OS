@@ -85,6 +85,10 @@ func main() {
 				fail(client, task.Request.BuildID, err.Error())
 			}
 		}
+		if evidence.SizeBytes < 0 {
+			fail(client, task.Request.BuildID, "negative artifact size")
+			return
+		}
 		report := imagefactory.BuildReport{Phase: "Succeeded", Digest: evidence.Digest, SizeBytes: uint64(evidence.SizeBytes), MediaType: mediaType(task.Request.Type), SBOMDigest: evidence.SBOMDigest, ScanDigest: evidence.ScanDigest, ProvenanceDigest: evidence.ProvenanceDigest, SignatureDigest: evidence.SignatureDigest}
 		if err := client.ReportResult(ctx, task.Request.BuildID, report); err != nil {
 			fail(client, task.Request.BuildID, err.Error())

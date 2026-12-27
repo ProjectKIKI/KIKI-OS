@@ -14,7 +14,7 @@ if c.sha256_file(s['file'])!=s['sha256']:raise ValueError('ICU source changed')
 root=c.WORK/'desktop-build/icu';src=root/'source'
 if not src.exists():
  src.mkdir(parents=True)
- with tarfile.open(s['file']) as t:t.extractall(src)
+ with tarfile.open(s['file']) as t:t.extractall(src, filter="data")
 tree=next(x for x in src.iterdir() if x.is_dir());src=tree/'source'
 host=root/'host';host.mkdir(exist_ok=True)
 log=c.TARGET/'validation/icu-build.log'

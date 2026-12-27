@@ -43,7 +43,7 @@ func applyInstallerOrigin(plan InstallPlan) (InstallPlan, error) {
  path := os.Getenv("KIKI_INSTALLER_ORIGIN")
  explicit := path != ""
  if path == "" { path = "/etc/kiki/installer-origin.json" }
- raw, err := os.ReadFile(path)
+ raw, err := readInstallerConfig(path)
  if os.IsNotExist(err) && !explicit { return plan, nil }
  if err != nil { return plan, err }
  var origin installerOrigin

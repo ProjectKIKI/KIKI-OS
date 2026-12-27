@@ -12,7 +12,7 @@ archive=Path(source['file']);assert hashlib.sha256(archive.read_bytes()).hexdige
 root=a.work/'glycin-gtk4';tree=root/'source'
 if not tree.exists():
     tree.mkdir(parents=True)
-    with tarfile.open(archive) as t:t.extractall(tree)
+    with tarfile.open(archive) as t:t.extractall(tree, filter="data")
 src=next(tree.iterdir())
 (src/'.cargo').mkdir(exist_ok=True)
 (src/'.cargo/config.toml').write_text('[source.crates-io]\nreplace-with="vendored-sources"\n[source.vendored-sources]\ndirectory="'+str(a.original/'cargo-vendor/glycin')+'"\n[net]\noffline=true\n')

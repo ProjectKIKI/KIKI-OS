@@ -10,7 +10,7 @@ assert hashlib.sha256(path.read_bytes()).hexdigest()==expected
 root=work/'readline/source'
 if not root.exists():
     root.mkdir(parents=True)
-    with tarfile.open(path) as t:t.extractall(root)
+    with tarfile.open(path) as t:t.extractall(root, filter="data")
 records=json.loads((out/'sources.json').read_text())
 records=[r for r in records if r['name']!='readline']
 records.append(dict(name='readline',url=url,file=str(path),sha256=hashlib.sha256(path.read_bytes()).hexdigest(),verification='Official GNU HTTPS release; locally pinned SHA-256'))

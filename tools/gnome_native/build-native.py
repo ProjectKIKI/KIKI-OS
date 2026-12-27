@@ -72,7 +72,7 @@ if __name__=='__main__':
             dest=a.work/name/'dest';root=a.work/name/'source'
             if not root.exists():
                 root.mkdir(parents=True)
-                with tarfile.open(archive) as t:t.extractall(root)
+                with tarfile.open(archive) as t:t.extractall(root, filter="data")
             src=next(root.iterdir())
             import os
             os.chdir(src)

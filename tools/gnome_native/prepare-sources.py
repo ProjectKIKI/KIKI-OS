@@ -40,7 +40,7 @@ for name in sys.argv[1:]:
         with tarfile.open(path) as archive:
             for member in archive:
                 if member.name.startswith('/') or '..' in Path(member.name).parts:raise RuntimeError('Unsafe source path')
-            archive.extractall(dest)
+            archive.extractall(dest, filter="data")
     records=[r for r in records if r['name']!=name]
     records.append(dict(name=name,url=url,sha256=expected,file=str(path),metadata_sha256=metadata_sha))
     record_path.write_text(json.dumps(records,indent=2)+'\n')

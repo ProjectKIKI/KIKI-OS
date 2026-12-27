@@ -66,8 +66,20 @@ def execute(plan_path,expected,objects,snapshots,job_root,repo_root,jobs=2):
                     if member.islnk():raise ValueError('local source hardlink unsupported')
                 # Absolute leaf symlinks are legitimate filesystem inputs. All member paths and
                 # symlink ancestors were checked above; no archive member can write through one.
-                try:tar.extractall(frozen,filter='fully_trusted')
-                except TypeError:tar.extractall(frozen)
+                leaves = []
+                for member in members:
+                    if member.issym():
+                        leaves.append(member)
+                    elif not (member.isfile() or member.isdir()):
+                        raise ValueError("unsupported local archive entry")
+                tar.extractall(frozen, members=[m for m in members if not m.issym()], filter="data")
+                # Target OS absolute links must be created last, never traversed by extraction.
+                for member in leaves:
+                    leaf = frozen / member.name
+                    if not leaf.parent.resolve().is_relative_to(target.resolve()) or leaf == target:
+                        raise ValueError("unsafe local symlink")
+                    leaf.parent.mkdir(parents=True, exist_ok=True)
+                    leaf.symlink_to(member.linkname)
         repo_root=frozen
     recipes={};seed=job_root/'update-work/packages/x86_64';seed.mkdir(parents=True,exist_ok=True)
     for name,p in plan['packages'].items():

@@ -17,7 +17,7 @@ for name in ['libsass-host','sassc-host']:
  root=c.WORK/'host-build'/name;source=root/'source'
  if not source.exists():
   source.mkdir(parents=True)
-  with tarfile.open(s['file']) as t:t.extractall(source)
+  with tarfile.open(s['file']) as t:t.extractall(source, filter="data")
  src=next(p for p in source.iterdir() if p.is_dir())
  log=c.TARGET/'validation'/(name+'-build.log')
  if not (src/'configure').exists():c.run(['autoreconf','-fi'],src,log,env)

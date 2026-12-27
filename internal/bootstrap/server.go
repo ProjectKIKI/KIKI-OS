@@ -204,12 +204,25 @@ func (s *Server) handleLogBundle(w http.ResponseWriter, r *http.Request) {
 		safeName = "bundle.tar.gz"
 	}
 	relative := filepath.Join("log-bundles", safeNode, time.Now().UTC().Format("20060102T150405.000000000Z")+"-"+safeName)
-	target := filepath.Join(s.artifactsDir, relative)
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+	if safeNode == "" || safeNode == "." || safeNode == ".." || !filepath.IsLocal(relative) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid bundle path"})
+		return
+	}
+	if err := os.MkdirAll(s.artifactsDir, 0755); err != nil {
+		http.Error(w, "artifact directory unavailable", 500)
+		return
+	}
+	root, err := os.OpenRoot(s.artifactsDir)
+	if err != nil {
+		http.Error(w, "artifact directory unavailable", 500)
+		return
+	}
+	defer root.Close()
+	if err := root.MkdirAll(filepath.Dir(relative), 0755); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	out, err := root.OpenFile(relative, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -225,7 +238,7 @@ func (s *Server) handleLogBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if size > s.maxUpload {
-		_ = os.Remove(target)
+		_ = root.Remove(relative)
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "log bundle exceeds upload limit"})
 		return
 	}
@@ -337,17 +350,28 @@ func (s *Server) handleArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := strings.TrimPrefix(r.URL.Path, "/artifacts/")
-	root, err := filepath.Abs(s.artifactsDir)
+	if !filepath.IsLocal(rel) {
+		http.NotFound(w, r)
+		return
+	}
+	root, err := os.OpenRoot(s.artifactsDir)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		http.NotFound(w, r)
 		return
 	}
-	target, err := filepath.Abs(filepath.Join(root, rel))
-	if err != nil || (target != root && !strings.HasPrefix(target, root+string(os.PathSeparator))) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+	defer root.Close()
+	f, err := root.Open(rel)
+	if err != nil {
+		http.NotFound(w, r)
 		return
 	}
-	http.ServeFile(w, r, target)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }
 
 func readJSON(r *http.Request) (map[string]any, error) {

@@ -180,3 +180,26 @@ func postMultipartBundle(t *testing.T, handler http.Handler, path, nodeName, fil
 		t.Fatalf("multipart status = %d, want %d: %s", recorder.Code, wantStatus, recorder.Body.String())
 	}
 }
+
+func TestArtifactRootRejectsExternalLink(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "sample")
+	if err := os.WriteFile(outside, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(base, "sample")); err != nil {
+		t.Skip(err)
+	}
+	store, err := NewStore(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewServerWithOptions(store, base, ServerOptions{AdminToken: testAdminToken})
+	req := httptest.NewRequest("GET", "/artifacts/sample", nil)
+	req.Header.Set("Authorization", "Bearer "+testAdminToken)
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d", rr.Code)
+	}
+}

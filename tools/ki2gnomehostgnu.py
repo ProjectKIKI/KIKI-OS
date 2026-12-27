@@ -14,7 +14,7 @@ if c.sha256_file(s['file'])!=s['sha256']:raise ValueError('Host source changed')
 root=c.WORK/'host-build'/name;src=root/'source'
 if not src.exists():
  src.mkdir(parents=True)
- with tarfile.open(s['file']) as t:t.extractall(src)
+ with tarfile.open(s['file']) as t:t.extractall(src, filter="data")
 src=next(p for p in src.iterdir() if p.is_dir())
 out=root/'build';out.mkdir(exist_ok=True);prefix=c.WORK/'host-tools'
 env=dict(CC='gcc',CXX='g++',CPPFLAGS='',CFLAGS='-O2',CXXFLAGS='-O2',LDFLAGS='',LD_LIBRARY_PATH='',LIBRARY_PATH='',

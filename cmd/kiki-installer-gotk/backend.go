@@ -20,8 +20,8 @@ var diskName = regexp.MustCompile("^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9
 var packageName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9+_.-]*$")
 
 func installerSession(cmdline string) bool {
-	for _, token := range strings.Fields(cmdline) {
-		if token == "kiki.boot=installer" {
+	for _, bootOption := range strings.Fields(cmdline) {
+		if bootOption == "kiki.boot=installer" {
 			return true
 		}
 	}
