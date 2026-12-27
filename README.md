@@ -1,5 +1,7 @@
 # KIKI OS v1.3 LTS
 
+**한국어** · [English](README.en.md)
+
 **현재 안정 계열 · v1.3 LTS**　|　**유지보수 브랜치 · `v1.x`**
 
 [업데이트 뉴스](NEWS.md) · [버전 정책](VERSIONS.md) · [릴리즈 계획](RELEASE_PLAN.md) · [아키텍처](ARCHITECTURE.md)
