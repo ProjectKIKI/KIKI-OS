@@ -311,9 +311,10 @@ def server(root, port=0, jobs=None, demo=False, tls=None, strict_forms=True, val
             check(actor,401,'로그인이 필요합니다.')
             check(hmac.compare_digest(self.headers.get('X-CSRF',''),user['csrf']),403,'세션이 변경되었습니다. 새로고침하세요.')
             if op=='logout':
+                follow=oidc.logout(token) if oidc else None
                 with store.connect() as db:db.execute('DELETE FROM community_mfa_sessions WHERE token=?',(hashlib.sha256(token.encode()).hexdigest(),))
                 store.revoke(token)
-                return self.reply(200,{},cookie='; Max-Age=0')
+                return self.reply(200,{'end_session':follow} if follow else {},cookie='; Max-Age=0')
             check(not mfa_required or op=='mfa',403,'관리자 OTP 등록이 필요합니다.')
             if op=='change-password':
                 current=d.get('current_password')

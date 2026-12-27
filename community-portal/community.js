@@ -48,6 +48,7 @@ const community = (() => {
   try{
    const result=await api(path,data)
    if(['login','setup','logout','demo','change-password'].includes(path))drafts.clear()
+   if(path==='logout'&&result.end_session){location.assign(result.end_session);return true}
    dialog.close()
    main.innerHTML='<p>불러오는 중…</p>'
    await sync()

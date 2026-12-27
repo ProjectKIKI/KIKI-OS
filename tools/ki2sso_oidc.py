@@ -1,6 +1,7 @@
 """Opt-in OpenID Connect client for isolated build and community instances."""
 
 import hashlib
+from urllib.parse import urlencode
 import json
 import os
 import secrets
@@ -30,6 +31,8 @@ class OIDC:
             raise ValueError('Configure the provider assurance level')
         self.metadata = None
         self.flows = {}
+        self.logout_tokens = {}
+        self.logout_dirs = None
         self.lock = threading.Lock()
 
     @classmethod
@@ -46,7 +49,83 @@ class OIDC:
         secret = secret_path.read_text(encoding='utf-8').strip()
         if not secret:
             raise ValueError('Missing OIDC client secret')
-        return cls(service=service, links=AccountLinks(settings.pop('links_db')), client_secret=secret, **settings)
+        dirs = settings.pop('logout_dirs', None)
+        obj = cls(service=service, links=AccountLinks(settings.pop('links_db')), client_secret=secret, **settings)
+        if dirs is not None:
+            obj.enable_logout(dirs)
+        return obj
+
+    def enable_logout(self, dirs):
+        if len(dirs) != 2 or not all(Path(d).is_dir() for d in dirs):
+            raise ValueError('Missing local or peer revocation directory')
+        self.logout_dirs = tuple(map(Path, dirs))
+        with self.links.connect() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS oidc_sid (
+                token_hash TEXT PRIMARY KEY, sid_hash TEXT NOT NULL)""")
+
+    def revoked(self, sid_hash):
+        for folder in self.logout_dirs:
+            try:
+                (folder / sid_hash).lstat()
+                return True
+            except FileNotFoundError:
+                if not folder.is_dir():
+                    return True
+            except OSError:
+                return True
+        return False
+
+    def register_logout(self, token_hash, sid, refresh):
+        if not isinstance(sid, str) or not sid:
+            raise PermissionError('Missing provider session')
+        digest = self.digest(self.issuer + '\0' + sid)
+        if self.revoked(digest):
+            raise PermissionError('Provider session ended')
+        with self.links.connect() as db:
+            db.execute('INSERT INTO oidc_sid VALUES (?,?)', (token_hash, digest))
+        now = time.monotonic()
+        with self.lock:
+            self.logout_tokens = {k:v for k,v in self.logout_tokens.items() if v[0]>now}
+            if refresh:
+                self.logout_tokens[token_hash] = (now+28800, refresh)
+
+    def sid_for(self, token_hash):
+        with self.links.connect() as db:
+            row = db.execute('SELECT sid_hash FROM oidc_sid WHERE token_hash=?',(token_hash,)).fetchone()
+            if row:
+                return row[0]
+            if db.execute('SELECT 1 FROM sso_sessions WHERE service=? AND token_hash=?',
+                          (self.service,token_hash)).fetchone():
+                return ''  # Pre-migration SSO must reauthenticate.
+            return None
+
+    def logout(self, token):
+        if not self.logout_dirs or not token:
+            return None
+        key = self.digest(token)
+        sid = self.sid_for(key)
+        if not sid:
+            return None
+        marker = self.logout_dirs[0] / sid
+        try:
+            marker.touch(mode=0o600, exist_ok=False)
+        except FileExistsError:
+            pass
+        with self.lock:
+            cached = self.logout_tokens.pop(key, None)
+        endpoint = self.issuer.rstrip('/') + '/protocol/openid-connect/logout'
+        if cached and cached[0] > time.monotonic():
+            import requests
+            try:
+                response = requests.post(endpoint, data={'refresh_token':cached[1]},
+                    auth=(self.client_id,self.client_secret), timeout=5, allow_redirects=False)
+                if response.status_code == 204:
+                    return None
+            except requests.RequestException:
+                pass
+        # After restart or timeout let Keycloak confirm logout in the browser.
+        return endpoint + '?' + urlencode({'client_id':self.client_id})
+
 
     def discover(self):
         import requests
@@ -127,6 +206,8 @@ class OIDC:
         try:
             if not self.links.track(self.service, self.digest(local_token), generation):
                 raise PermissionError('SSO disabled during login')
+            if self.logout_dirs:
+                self.register_logout(self.digest(local_token), claims.get('sid'), token.get('refresh_token'))
             if prepare_session:
                 prepare_session(local_token, session)
         except Exception:
@@ -139,4 +220,12 @@ class OIDC:
         return hashlib.sha256(token.encode()).hexdigest()
 
     def session_allowed(self, token):
-        return not token or self.links.session_allowed(self.service, self.digest(token))
+        if not token:
+            return True
+        key = self.digest(token)
+        if not self.links.session_allowed(self.service, key):
+            return False
+        if not self.logout_dirs:
+            return True
+        sid = self.sid_for(key)
+        return sid is None or bool(sid and not self.revoked(sid))

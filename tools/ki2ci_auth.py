@@ -583,9 +583,11 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
                 self.error(401, '로그인이 필요합니다.')
                 return
             if path == '/logout':
-                store.revoke(self.token())
+                current = self.token()
+                follow = oidc.logout(current) if oidc else None
+                store.revoke(current)
                 store.audit('logout', session['name'])
-                self.redirect('/login', self.cookie('', expire=True))
+                self.redirect(follow or '/login', self.cookie('', expire=True))
                 return
             if path == '/account/password' or path == '/users' or path.startswith('/users/'):
                 self.accounts_post(session, path, data)
