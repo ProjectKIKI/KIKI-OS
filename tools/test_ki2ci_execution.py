@@ -68,7 +68,10 @@ class BuildExecutionTests(unittest.TestCase):
             self.assertFalse(thread.is_alive())
             self.assertEqual(errors, [])
 
-    def test_fifo_cancel_and_retry_preserve_original_job(self):
+    # Queue fixtures never build a rootfs. Capacity has dedicated storage tests.
+    @mock.patch.object(ki2ci.ki2storage.shutil, "disk_usage",
+                       return_value=mock.Mock(total=64 << 30, free=32 << 30))
+    def test_fifo_cancel_and_retry_preserve_original_job(self, _usage):
         with tempfile.TemporaryDirectory() as tmp:
             server = ki2ci.BuildServer(self.config(tmp))
             started, release = threading.Event(), threading.Event()

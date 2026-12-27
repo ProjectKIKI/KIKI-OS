@@ -12,6 +12,7 @@ import codecs
 import datetime as dt
 import html
 import json
+import tempfile
 import os
 import platform
 import queue
@@ -45,7 +46,7 @@ import ki2autobackup
 import ki2sources
 import ki2buildops
 import ki2storage
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 
 
 UTC = dt.timezone.utc
@@ -851,6 +852,37 @@ def shell_script_paths(repo_root: Path) -> list[Path]:
     return sorted(set(paths))
 
 
+@contextmanager
+def scanner_cache(home):
+    """Serialize managed scans and reclaim only disposable scanner DB files."""
+    if not (home / ".ki2-managed-cache").is_file():
+        yield
+        return
+    import fcntl
+
+    with (home / ".scan.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            yield
+        finally:
+            if shutil.disk_usage(home).free < 13 * 1024**3:
+                for folder, names in (
+                    ("grypedb/6", ("import.json", "last_update_check", "vulnerability.db")),
+                    ("cache/db", ("metadata.json", "trivy.db")),
+                ):
+                    path = home / folder
+                    if not path.exists() or path.resolve() != home.resolve() / folder:
+                        continue
+                    files = list(path.iterdir())
+                    if any(p.name not in names or p.is_symlink() or not p.is_file()
+                           or p.stat().st_nlink != 1 or p.is_mount() for p in files):
+                        continue
+                    for name in names:
+                        (path / name).unlink(missing_ok=True)
+                    print(f"[cache] reclaimed {folder} under 13 GiB free", flush=True)
+
+
+
 def security_audit(repo_root: Path, *, strict_pins: bool = False) -> int:
     errors: list[str] = []
     warnings: list[str] = []
@@ -886,25 +918,63 @@ def security_audit(repo_root: Path, *, strict_pins: bool = False) -> int:
     elif scripts:
         warnings.append("bash is not installed; shell syntax audit skipped")
 
-    optional_tools = [
-        "shellcheck",
-        "gosec",
-        "govulncheck",
-        "trivy",
-        "grype",
-        "syft",
-        "bandit",
-        "pip-audit",
-        "xorriso",
-        "grub-mkrescue",
-        "grub2-mkrescue",
-        "gcc",
-    ]
-    present = [tool for tool in optional_tools if shutil.which(tool)]
-    missing = [tool for tool in optional_tools if not shutil.which(tool)]
-    print("optional scanners present:", ", ".join(present) if present else "(none)")
-    if missing:
-        warnings.append("optional scanners missing: " + ", ".join(missing))
+    # Run each scanner independently so a failure never hides the other results.
+    home = Path(os.environ.get("KI2_SECURITY_TOOLS", "/work/build/ki2ci/security-tools"))
+    env = dict(os.environ, GOMAXPROCS="2", SYFT_CHECK_FOR_APP_UPDATE="false",
+               GRYPE_CHECK_FOR_APP_UPDATE="false", PYTHONDONTWRITEBYTECODE="1")
+    if home.is_dir():
+        env.update(TRIVY_CACHE_DIR=str(home / "cache"), GRYPE_DB_CACHE_DIR=str(home / "grypedb"))
+    with scanner_cache(home), tempfile.TemporaryDirectory(prefix="ki2-audit-") as tmp:
+        sbom = str(Path(tmp) / "source.json")
+        commands = [
+            ("shellcheck", ["-S", "error", "-f", "gcc",
+                            *(str(p) for p in scripts if p.read_bytes().startswith(b"#!"))]),
+            ("shellcheck", ["-S", "error", "-f", "gcc", "-s", "sh",
+                            *(str(p) for p in scripts if not p.read_bytes().startswith(b"#!"))]),
+            ("gosec", ["-quiet", "-severity", "high", "-fmt", "text", "./cmd/...", "./internal/..."]),
+            ("govulncheck", ["./cmd/...", "./internal/..."]),
+            ("bandit", ["-q", "-lll", "-f", "custom", "--msg-template",
+                        "{relpath}:{line} {test_id} {severity}", "-r", "tools"]),
+            ("pip-audit", ["--disable-pip", "--no-deps", "-r", "tools/requirements-oidc.txt"]),
+            ("syft", ["dir:.", "-q", "-o", "syft-json=" + sbom]),
+            ("grype", ["sbom:" + sbom, "-q", "--fail-on", "high"]),
+            ("trivy", ["fs", "--quiet", "--scanners", "vuln", "--severity", "HIGH,CRITICAL",
+                       "--exit-code", "1", "--skip-dirs", "build", "."]),
+        ]
+        for name, args in commands:
+            if name == "shellcheck" and args[-1] in ("gcc", "sh"):
+                continue
+            path = next((str(p) for p in (home / "bin" / name, home / "scan/bin" / name)
+                         if p.is_file()), shutil.which(name))
+            if not path:
+                errors.append("required scanner missing: " + name)
+                continue
+            if (home / ".ki2-managed-cache").is_file() and name in ("grype", "trivy"):
+                db = home / ("grypedb/6/vulnerability.db" if name == "grype" else "cache/db/trivy.db")
+                # Never start a second full DB download under disk pressure.
+                minimum = 7 if name == "grype" else 4
+                if db.exists() and shutil.disk_usage(home).free < minimum * 1024**3:
+                    if time.time() - db.stat().st_mtime > 5 * 86400:
+                        errors.append(f"{name}: cached DB stale under disk pressure")
+                        continue
+                    if name == "grype":
+                        env["GRYPE_DB_AUTO_UPDATE"] = "false"
+                    else:
+                        args.insert(1, "--skip-db-update")
+                    minimum = 2
+                if shutil.disk_usage(home).free < minimum * 1024**3:
+                    errors.append(f"{name}: insufficient DB space ({minimum} GiB required)")
+                    continue
+            print("[scan]", name, flush=True)
+            try:
+                result = subprocess.run([path, *args], cwd=repo_root, env=env, timeout=600)
+                print(f"[scan] {name} exit={result.returncode}", flush=True)
+                if result.returncode:
+                    errors.append(f"{name}: findings or scan failure ({result.returncode})")
+                if name == "syft" and not json.loads(Path(sbom).read_text()).get("artifacts"):
+                    errors.append("empty source SBOM")
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                errors.append(f"{name}: {exc}")
 
     package_root = repo_root / "dist" / "ki2" / "packages"
     if package_root.exists():

@@ -485,6 +485,10 @@ int main(void) {
 #include <string.h>
 static const char *selected_ai_mode;
 static int containerd, calls, failure;
+static int write_text_file(const char *path, const char *text) {
+    (void)path; (void)text;
+    return ++calls != failure;
+}
 static int kstrcmp(const char *a, const char *b) { return strcmp(a, b); }
 static int selected_runtime_is_containerd(void) { return containerd; }
 static void mkdir_p(const char *p, long mode) { (void)p; (void)mode; }

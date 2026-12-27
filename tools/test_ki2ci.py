@@ -11,6 +11,36 @@ import ki2ci
 
 
 class Ki2CiTests(unittest.TestCase):
+    @unittest.skipUnless(ki2ci.os.name == "posix", "managed Linux cache")
+    def test_scanner_cache_protects_unknown_files_and_serializes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".ki2-managed-cache").touch()
+            db = root / "cache/db/trivy.db"
+            db.parent.mkdir(parents=True)
+            db.touch()
+            other = db.with_name("stable.ki2")
+            other.touch()
+            with mock.patch.object(ki2ci.shutil, "disk_usage", return_value=mock.Mock(free=1)):
+                with ki2ci.scanner_cache(root):
+                    with self.assertRaises(BlockingIOError):
+                        with ki2ci.scanner_cache(root):
+                            self.fail("concurrent scan")
+                self.assertTrue(db.exists() and other.exists())
+                other.rename(root / "stable.ki2")
+                with ki2ci.scanner_cache(root):
+                    pass
+                self.assertFalse(db.exists())
+                self.assertTrue((root / "stable.ki2").exists())
+
+    def test_missing_scanners_fail_audit(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+                ki2ci.os.environ, KI2_SECURITY_TOOLS=tmp), mock.patch.object(
+                ki2ci.shutil, "which", return_value=None), mock.patch("builtins.print") as output:
+            self.assertEqual(ki2ci.security_audit(Path(__file__).resolve().parents[1]), 1)
+            output.assert_any_call("error:", "required scanner missing: grype")
+
+
     def test_web_package_form_and_rejects_unknown_recipe(self):
         repo_root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp:
