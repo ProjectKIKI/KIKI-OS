@@ -103,7 +103,7 @@ def mounted_esp(explicit=None):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=['prepare','check','select-recovery','select-primary','commit'])
+    parser.add_argument('action',choices=['prepare','check','select-recovery','select-primary','commit','restore'])
     parser.add_argument('--esp-root',type=Path);parser.add_argument('--root-device')
     args=parser.parse_args()
     if os.geteuid()!=0:raise SystemExit('root is required')
@@ -115,8 +115,16 @@ def main():
         elif args.action.startswith('select-'):result=select(esp,args.action=='select-recovery')
         else:
             result=check(esp)
-            # Keep the previous ESP files and menu entry until the new kernel has booted successfully.
-            for name in ['vmlinuz-kiki','initramfs-kiki.img']:atomic(esp/'boot'/name,Path('/boot',name).read_bytes())
+            source = (esp/'boot/ki2-recovery'/result['id'] if args.action=='restore'
+                      else Path('/boot'))
+            select(esp,True)
+            for name in ['vmlinuz-kiki','initramfs-kiki.img']:
+                target = esp/'boot'/name
+                atomic(target,(source/name).read_bytes())
+                os.sync()
+                if sha(target)!=sha(source/name):
+                    raise ValueError('ESP write verification failed')
+            select(esp,False)
             os.sync()
         print(json.dumps(result))
 

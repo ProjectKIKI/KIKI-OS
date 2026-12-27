@@ -1020,6 +1020,10 @@ def remember_backup(root: Path, tx: dict[str, Any], path: str) -> None:
         backup = backup_root(root, tx) / path.lstrip("/")
         backup.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(target, backup)
+        record.update(uid=target.stat().st_uid, gid=target.stat().st_gid)
+        if tx.get('prepared'):
+            record['sha256'] = file_sha256(backup)
+            os.sync()
         record["backup"] = str(backup.relative_to(transaction_dir(root) / str(tx["id"])))
     elif target.is_dir():
         record["kind"] = "dir"
@@ -1084,12 +1088,17 @@ def rollback_transaction(root: Path, tx: dict[str, Any], db_before: dict[str, An
             remove_path_for_rollback(target)
             backup = transaction_dir(root) / str(tx["id"]) / str(record.get("backup", ""))
             shutil.copy2(backup, target)
+            if 'uid' in record and os.geteuid() == 0:
+                os.chown(target,record['uid'],record['gid'])
+                shutil.copymode(backup,target)
         elif kind == "symlink":
             remove_path_for_rollback(target)
             os.symlink(str(record.get("target", "")), target)
         elif kind == "dir":
             target.mkdir(parents=True, exist_ok=True)
     save_installed(root, db_before)
+    if tx.get('prepared'):
+        os.sync()
     tx["status"] = "rolled-back"
     tx["finished_at"] = dt.datetime.now(UTC).isoformat()
     tx.setdefault("events", []).append({"event": "rollback-complete"})
@@ -1182,7 +1191,19 @@ def execute_install_plan(
         raise Ki2CtlError('system packages require a frozen offline update; use ki2ctl --repo URL offline-stage --verify-key KEY')
     tx = begin_transaction(args.root, args.command, planned)
     try:
+        if getattr(args, 'offline_apply', False):
+            stage = offline_directory(args.root)
+            write_json(stage/'before.json', db_before)
+            write_json(stage/'journal.json', dict(id=tx['id'], before=file_sha256(stage/'before.json')))
+            os.sync()
         prepare_backups(args.root, tx, planned)
+        if getattr(args, 'offline_apply', False):
+            for record in tx['backups']:
+                if record.get('backup'):
+                    record['sha256'] = file_sha256(transaction_dir(args.root)/tx['id']/record['backup'])
+            tx['prepared'] = True
+            update_transaction(args.root, tx)
+            os.sync()
         for repo, pkg, package_path in planned:
             package_name = str(pkg.get("name", ""))
             previous=db_before.get('packages',{}).get(package_name,{})
@@ -1207,6 +1228,8 @@ def execute_install_plan(
                             tx['events'].append({'event':'config-preserved','path':path,'new_default':sidecar})
                             print('preserved configuration '+path+'; new default '+sidecar)
             update_transaction(args.root,tx)
+            if getattr(args, 'offline_apply', False):
+                os.sync()
             files=extract_package(package_path,args.root,config_destinations=destinations) if destinations else extract_package(package_path,args.root)
             record_install(args.root, repo, pkg, files, reasons_by_package.get(package_name, []))
             db=load_installed(args.root);db['packages'][package_name]['config_hashes']=defaults;save_installed(args.root,db)
@@ -1220,7 +1243,8 @@ def execute_install_plan(
         update_transaction(args.root, tx)
         rollback_transaction(args.root, tx, db_before)
         raise
-    finish_transaction(args.root, tx, "succeeded")
+    if not getattr(args, 'offline_apply', False):
+        finish_transaction(args.root, tx, "succeeded")
     for package_name, reasons in skipped_reasons:
         add_install_reasons(args.root, package_name, reasons)
 
@@ -1690,15 +1714,207 @@ def command_offline_stage(args: argparse.Namespace) -> None:
         shutil.copyfile(helper,temporary/'kernel-recovery')
         write_json(temporary/'request.json',{'schema':'ki2-offline-update-v1','names':roots,'arch':args.arch,'index_sha256':bytes_sha256(payload),
             'key_sha256':file_sha256(temporary/'verify.pub'),'runner_sha256':file_sha256(temporary/'ki2ctl'),'recovery_sha256':file_sha256(temporary/'kernel-recovery'),'packages':records,'created_at':dt.datetime.now(UTC).isoformat()})
+        subprocess.run(['systemctl','add-wants','multi-user.target','ki2-boot-check.service'],check=True)
         temporary.rename(stage)
+        os.sync()
         os.symlink('/var/lib/ki2/offline-update','/system-update')
+        os.sync()
         print(json.dumps({'staged':True,'packages':len(records),'index_sha256':bytes_sha256(payload),'reboot_required':True}))
     except Exception:
         if temporary.exists():shutil.rmtree(temporary)
         raise
 
 
-def command_offline_apply(args: argparse.Namespace) -> None:
+def check_update(root, request):
+    db = load_installed(root)['packages']
+    for item in request['packages']:
+        pkg = db.get(item['name'])
+        if not pkg or pkg.get('sha256') != item['sha256']:
+            raise Ki2CtlError('installed digest mismatch: '+item['name'])
+        for name in pkg['files']:
+            path = safe_target(root, name.lstrip('/'))
+            if not path.exists() and not path.is_symlink():
+                raise Ki2CtlError('missing installed file: '+name)
+
+
+def running_transactions(root):
+    for path in sorted(transaction_dir(root).glob('*.json')):
+        tx = read_json(path)
+        if tx.get('status') == 'running':
+            if tx.get('id') != path.stem:
+                raise Ki2CtlError('transaction identity mismatch')
+            yield tx
+
+
+def require_idle(root):
+    pending = [tx['id'] for tx in running_transactions(root)]
+    if pending:
+        raise Ki2CtlError('unfinished transactions: ' + ', '.join(pending))
+
+
+def adopt_58(root, stage):
+    """Rebuild the missing checkpoint only for the known single-package 58 upgrade."""
+    pending = list(running_transactions(root))
+    if not pending:
+        return
+    legacy = '0f3d4317f17877032bc7ce3cba4a380dad4e433dfe4e9ad1454af1ffeb833335'
+    request = read_json(stage/'request.json')
+    tx = pending[0]
+    tid = tx['id']
+    if (len(pending) != 1 or not re.fullmatch(r'[0-9]+T[0-9]+Z-offline-apply',tid)
+            or tx['action'] != 'offline-apply' or file_sha256(stage/'ki2ctl') != legacy
+            or request['runner_sha256'] != legacy or request['names'] != ['ki2ctl']
+            or len(request['packages']) != 1 or len(tx['packages']) != 1
+            or tx['packages'][0]['name'] != 'ki2ctl' or str(tx['packages'][0]['release']) != '60'
+            or tx['packages'][0]['file'] != request['packages'][0]['file']
+            or tx['started_at'] < request['created_at']):
+        require_idle(root)
+    db = load_installed(root)
+    current = db['packages']['ki2ctl']
+    if str(current['release']) == '60':
+        if current['sha256'] != request['packages'][0]['sha256']:
+            raise Ki2CtlError('unexpected installed ki2ctl')
+        index = read_json(state_dir(root)/('repo-index.'+request['arch']+'.json'))
+        old, = [p for p in index['packages'] if p['name']=='ki2ctl' and str(p['release'])=='58']
+        old['files'] = sorted(b['path'] for b in tx['backups']
+                              if b['existed'] and b['path'] in current['files'])
+        old['reasons'] = current['reasons']
+        db['packages']['ki2ctl'] = old
+    elif str(current['release']) != '58':
+        raise Ki2CtlError('unsupported recovery source')
+    saved = {}
+    for record in tx['backups']:
+        if record.get('backup'):
+            backup = transaction_dir(root)/tid/record['backup']
+            if not backup.resolve().is_relative_to(backup_root(root,tx).resolve()):
+                raise Ki2CtlError('invalid backup path')
+            record['sha256'] = saved[record['path']] = file_sha256(backup)
+    if saved.get('/usr/bin/ki2ctl') != legacy:
+        raise Ki2CtlError('legacy runner backup mismatch')
+    write_json(stage/'before.json',db)
+    tx['prepared'] = True
+    update_transaction(root,tx)
+    write_json(stage/'journal.json',dict(id=tid,before=file_sha256(stage/'before.json')))
+    os.sync()
+    write_json(stage/'attempt.json',dict(legacy=58))
+    os.sync()
+
+
+def repair_attempt(root, stage):
+    journal = stage/'journal.json'
+    if not journal.exists():
+        return
+    checkpoint = read_json(journal)
+    tid = checkpoint['id']
+    if not re.fullmatch(r'[0-9]+T[0-9]+Z-offline-apply', tid):
+        raise Ki2CtlError('invalid recovery transaction ID')
+    tx = read_json(transaction_path(root,tid))
+    if tx['id'] != tid or tx['action'] != 'offline-apply':
+        raise Ki2CtlError('invalid recovery transaction')
+    if tx['status'] == 'rolled-back':
+        return
+    if tx['status'] != 'running' or file_sha256(stage/'before.json') != checkpoint['before']:
+        raise Ki2CtlError('recovery checkpoint mismatch')
+    if tx.get('prepared'):
+        for record in tx['backups']:
+            if record.get('backup'):
+                backup = transaction_dir(root)/tid/record['backup']
+                if not backup.resolve().is_relative_to(backup_root(root,tx).resolve()) or file_sha256(backup) != record['sha256']:
+                    raise Ki2CtlError('damaged transaction backup')
+        if (stage/'esp-pending.json').exists():
+            helper = stage/'kernel-recovery'
+            if file_sha256(helper) != read_json(stage/'request.json')['recovery_sha256']:
+                raise Ki2CtlError('recovery helper changed')
+            subprocess.run([sys.executable,str(helper),'restore'],check=True)
+        rollback_transaction(root,tx,read_json(stage/'before.json'))
+    else:
+        finish_transaction(root,tx,'rolled-back')
+    os.sync()
+
+
+def quarantine_attempt(root, stage):
+    repair_attempt(root,stage)
+    exhausted = (stage/'retry.json').exists()
+    destination = stage.with_name(transaction_id('failed'))
+    destination = destination.with_name('offline-failed-'+destination.name)
+    if not exhausted:
+        shutil.copytree(stage,destination,copy_function=os.link)
+        write_json(stage/'retry.json',dict(previous=destination.name))
+        os.sync()
+        for name in ('journal.json','before.json','failure.json','esp-pending.json','attempt.json'):
+            (stage/name).unlink(missing_ok=True)
+    else:
+        stage.rename(destination)
+    os.sync()
+    return not exhausted
+
+
+def command_boot_check(args):
+    root = args.root
+    write_json(state_dir(root)/'boot-check.json',dict(passed=False,
+               boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip()))
+    stage = offline_directory(root)
+    if stage.exists() and not (root/'system-update').is_symlink():
+        if (stage/'result.json').exists():
+            complete_update(root,stage)
+        else:
+            repair_attempt(root,stage)
+            stage.rename(stage.with_name('offline-failed-'+transaction_id('orphan')))
+    require_idle(root)
+    db = load_installed(root)['packages']
+    if sorted(db) != (state_dir(root)/'installed.list').read_text().splitlines():
+        raise Ki2CtlError('installed package list mismatch')
+    receipt = state_dir(root)/'last-update.json'
+    if receipt.exists():
+        check_update(root, read_json(receipt))
+    write_json(state_dir(root)/'boot-check.json',dict(passed=True, packages=len(db),
+               boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip()))
+
+
+def complete_update(root,stage):
+    request = read_json(stage/'request.json')
+    check_update(root,request)
+    if (stage/'journal.json').exists():
+        tx = read_json(transaction_path(root,read_json(stage/'journal.json')['id']))
+        if tx['status']=='running':
+            finish_transaction(root,tx,'succeeded')
+    write_json(state_dir(root)/'last-update.json',request)
+    os.sync()
+    marker = root/'system-update'
+    if marker.is_symlink() and os.readlink(marker)==str(stage):
+        marker.unlink()
+    stage.rename(stage.with_name('offline-completed-'+transaction_id('apply')))
+    os.sync()
+
+
+def command_offline_apply(args):
+    if args.root!=Path('/') or os.geteuid()!=0:
+        raise Ki2CtlError('offline apply requires system root')
+    stage=offline_directory(args.root)
+    if not Path('/system-update').is_symlink() or os.readlink('/system-update')!=str(stage):
+        raise Ki2CtlError('offline update marker mismatch')
+    if (stage/'result.json').exists():
+        complete_update(args.root,stage)
+        return
+    if not (stage/'attempt.json').exists():
+        adopt_58(args.root,stage)
+    if (stage/'attempt.json').exists() and not quarantine_attempt(args.root,stage):
+        raise Ki2CtlError('offline retry exhausted')
+    require_idle(args.root)
+    while True:
+        write_json(stage/'attempt.json',dict(started=dt.datetime.now(UTC).isoformat()))
+        os.sync()
+        try:
+            apply_frozen(args)
+            break
+        except Exception as exc:
+            write_json(stage/'failure.json',dict(error=str(exc)))
+            if not quarantine_attempt(args.root,stage):
+                raise
+    complete_update(args.root,stage)
+
+
+def apply_frozen(args: argparse.Namespace) -> None:
     if args.root!=Path('/') or os.geteuid()!=0:raise Ki2CtlError('offline apply requires system root')
     # KIKI retains /sbin separately; systemd's compiled default PATH omits it.
     os.environ['PATH']='/usr/bin:/bin:/usr/sbin:/sbin'
@@ -1720,11 +1936,14 @@ def command_offline_apply(args: argparse.Namespace) -> None:
     execute_install_plan(args,plan)
     command_hooks_apply(argparse.Namespace(root=args.root,dry_run=False))
     if any(p['name']=='linux' for _,p in plan):
+        write_json(stage/'esp-pending.json',dict(commit=True))
+        os.sync()
         subprocess.run([sys.executable,str(recovery),'commit'],check=True)
+    if 'ki2ctl' in request['names']:
+        subprocess.run(['systemctl','add-wants','multi-user.target','ki2-boot-check.service'],check=True)
+    check_update(args.root,request)
+    os.sync()
     write_json(stage/'result.json',{'passed':True,'completed_at':dt.datetime.now(UTC).isoformat(),'index_sha256':request['index_sha256']})
-    Path('/system-update').unlink()
-    archive=stage.with_name('offline-completed-'+transaction_id('apply'));stage.rename(archive)
-    print(json.dumps({'applied':True,'record':str(archive),'index_sha256':request['index_sha256']}))
 
 
 def command_hooks_list(args: argparse.Namespace) -> None:
@@ -1906,6 +2125,7 @@ def build_parser() -> argparse.ArgumentParser:
     offline_stage.set_defaults(func=command_offline_stage)
     offline_apply=subcommands.add_parser('offline-apply',help='apply a staged update in system-update.target')
     offline_apply.set_defaults(func=command_offline_apply)
+    subcommands.add_parser('boot-check').set_defaults(func=command_boot_check)
 
     installed = subcommands.add_parser("list", help="list installed package records")
     installed.set_defaults(func=command_installed_list)
@@ -1951,7 +2171,7 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(getattr(args, "verify_key", None), Path):
         args.verify_key = args.verify_key.resolve()
     try:
-        writes = (args.command in {"install", "remove", "upgrade", "update", "offline-stage", "offline-apply"}
+        writes = (args.command in {"install", "remove", "upgrade", "update", "offline-stage", "offline-apply", "boot-check"}
                   or (args.command == "repo" and args.repo_command != "list")
                   or (args.command == "group" and args.group_command in {"install", "remove", "upgrade"})
                   or (args.command == "hooks" and args.hooks_command == "apply")
@@ -1961,9 +2181,6 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         known=(Ki2CtlError,OSError,json.JSONDecodeError,tarfile.TarError,subprocess.CalledProcessError)
         if args.command!='offline-apply' and not isinstance(exc,known):raise
-        if args.command=='offline-apply' and Path('/system-update').is_symlink() and os.readlink('/system-update')==str(offline_directory(args.root)):
-            with contextlib.suppress(OSError):write_json(offline_directory(args.root)/'failure.json',{'error':str(exc),'at':dt.datetime.now(UTC).isoformat()})
-            with contextlib.suppress(OSError):Path('/system-update').unlink()
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0

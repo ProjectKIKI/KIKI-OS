@@ -5,6 +5,7 @@ Requires=sysinit.target
 After=sysinit.target system-update-pre.target
 Before=system-update.target
 ConditionPathExists=/var/lib/ki2/offline-update/request.json
+SuccessAction=reboot
 FailureAction=reboot
 
 [Service]

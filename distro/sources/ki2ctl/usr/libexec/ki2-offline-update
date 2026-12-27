@@ -2,9 +2,12 @@
 set -eu
 stage=/var/lib/ki2/offline-update
 test "$(readlink /system-update)" = "$stage"
-if /usr/bin/python3 "$stage/ki2ctl" offline-apply; then
-    /usr/bin/systemctl --no-block reboot
-else
+runner="$stage/ki2ctl"
+# The 58 runner cannot replay its own interrupted upgrade.
+if test ! -e "$stage/attempt.json"; then
+    runner=/usr/bin/ki2ctl
+fi
+if ! /usr/bin/python3 "$runner" offline-apply; then
     # Keep the failed request for diagnosis, but do not trap subsequent boots in an update loop.
     if test -L /system-update && test "$(readlink /system-update)" = "$stage"; then
         unlink /system-update

@@ -1,0 +1,12 @@
+[Unit]
+Description=Recover interrupted KI2 updates and check installed packages
+After=local-fs.target
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ki2ctl boot-check
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
