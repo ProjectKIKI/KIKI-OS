@@ -1,6 +1,6 @@
 # KIKI OS v1.3 LTS
 
-[한국어](README.md) · **English**
+[한국어 / Bilingual README](README.md) · **English** · [Screenshots](#screenshots)
 
 KIKI OS is a Linux distribution for servers and GNOME desktops. It uses its own KI2 package format and signed repositories. The project aims to take a new VM or bare-metal machine from first boot to a configured Kubernetes node.
 
@@ -8,7 +8,11 @@ KIKI OS is a Linux distribution for servers and GNOME desktops. It uses its own 
 
 [Release news](NEWS.md) · [Version policy](VERSIONS.md) · [Release plan](RELEASE_PLAN.md) · [Architecture](ARCHITECTURE.md) · [Roadmap](https://www.dustbox.kr/kiki-os/#roadmap)
 
-![KIKI Operations Console on GNOME Wayland](docs/images/v13/desktop.png)
+## Screenshots
+
+| GNOME Wayland · KIKI Operations Console | Minimal installer · Base packages installed |
+| --- | --- |
+| [![KIKI Operations Console on GNOME Wayland](docs/images/v13/desktop.png)](docs/images/v13/desktop.png) | [![Minimal installer](docs/images/v13/minimal.png)](docs/images/v13/minimal.png) |
 
 ## Choose an image
 
