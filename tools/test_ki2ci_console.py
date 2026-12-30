@@ -68,6 +68,9 @@ class ConsoleTests(unittest.TestCase):
                 initial = self.store.create_user('admin', role, role)
                 self.store.change_password(role, initial, secrets.token_urlsafe(30))
             self.token, session = self.store.new_session(role)
+            for endpoint in ("/api/clock", "/api/clock-watch.js"):
+                status, payload = self.request(endpoint)
+                self.assertEqual(status, 200 if role == "admin" else 403)
             for route in theme.LABELS:
                 with self.subTest(role=role, route=route):
                     status, html = self.request(route)
@@ -80,6 +83,9 @@ class ConsoleTests(unittest.TestCase):
                     self.assertIn('id="tl-menu-search"', html)
                     self.assertEqual('href="/release-signing"' in html, role == 'admin')
                     self.assertEqual('href="/users"' in html, role == 'admin')
+                    if route == '/':
+                        self.assertEqual('id="ki-clock"' in html, role == 'admin')
+                        self.assertEqual('src="/api/clock-watch.js"' in html, role == 'admin')
                     if route == '/jobs':
                         self.assertIn(session['csrf'], html)
                         self.assertEqual('조회 전용 · 운영자 권한 필요' in html, role == 'viewer')

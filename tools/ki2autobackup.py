@@ -2,7 +2,9 @@
 import argparse
 import datetime as dt
 import json
+from contextlib import closing
 from pathlib import Path
+import shutil
 import sqlite3
 import tempfile
 import uuid
@@ -26,7 +28,14 @@ def run(config):
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             for path in config.get('idle_jobs',[]):ops.idle({'jobs':Path(path)})
             used=sum(path.stat().st_size for path in output.glob('kiki-*.tar.gz'))
-            if used>=config.get('max_total_bytes',2*1024**3):raise ValueError('백업 보관 한도 도달: 기존 백업을 자동 삭제하지 않습니다.')
+            # The original archive and an uncompressed restore tree coexist during the drill.
+            sources=[p for folder in roots.values() for p in ops.files(folder, report['exclusions']) if not p.is_symlink()]
+            size=sum(p.stat().st_size for p in sources)
+            estimate=size+len(sources)*2048+1024**2
+            peak=estimate+size+64*1024**2
+            report.update(peak_bytes=peak,free_bytes=shutil.disk_usage(output).free)
+            if report['free_bytes']<peak:raise ValueError('백업 및 격리 복구 최대 공간 부족')
+            if used+estimate>config.get('max_total_bytes',2*1024**3):raise ValueError('백업 보관 한도 도달: 기존 백업을 자동 삭제하지 않습니다.')
             archive=output/('kiki-'+dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S')+'-'+uuid.uuid4().hex[:8]+'.tar.gz')
             result=ops.backup(roots,archive,excluded=report['exclusions'])
             with tempfile.TemporaryDirectory(prefix='.restore-drill-',dir=output) as tmp:
@@ -34,7 +43,7 @@ def run(config):
                 restored=ops.restore(archive,dest)
                 db_checks=[]
                 for db in (dest/'components/auth').glob('*.sqlite3'):
-                    with sqlite3.connect(db) as connection:
+                    with closing(sqlite3.connect(db)) as connection:
                         if connection.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise ValueError('복구 인증 DB 무결성 오류')
                         if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
                             if connection.execute('SELECT count(*) FROM sessions').fetchone()[0]:raise ValueError('복구 세션 폐기 실패')
@@ -50,9 +59,23 @@ def run(config):
 
 def page(path):
     from html import escape
-    try:report=json.loads(Path(path).read_text())
-    except FileNotFoundError:report={'status':'미실행','last_success':None}
-    return '<div class="panel"><h2>자동 백업·복구 검증</h2><p>부분 백업은 전체 서버 복구 성공으로 표시하지 않습니다. 기존 백업·릴리즈·VM을 자동 삭제하지 않습니다.</p><pre>'+escape(json.dumps(report,ensure_ascii=False,indent=2))+'</pre></div>'
+    try:
+        report=json.loads(Path(path).read_text())
+        if not isinstance(report,dict):
+            raise ValueError()
+    except FileNotFoundError:
+        report={'status':'미실행'}
+    except (OSError,ValueError):
+        report={'status':'기록 확인 필요'}
+    status=str(report.get('status','미확인'))
+    label={'passed':'완료','failed':'실패','running':'진행 중','deferred':'보류','cancelled':'취소됨'}.get(status,status)
+    full=status=='passed' and report.get('full_restore_verified') is True
+    return ('<div class="panel"><h2>자동 백업·복구 검증</h2><p>최근 실행 · '+escape(label)
+            +'　/　마지막 성공 · '+escape(str(report.get('last_success') or '기록 없음'))
+            +'</p><strong>'+('전체 복구 검증 완료' if full else '전체 복구 미검증')
+            +'</strong><p>기존 백업·릴리즈·VM을 자동 삭제하지 않습니다.</p>'
+            +'<details><summary>실행 기록</summary><pre>'+escape(json.dumps(report,ensure_ascii=False,indent=2))+'</pre></details></div>')
+
 
 
 def main():

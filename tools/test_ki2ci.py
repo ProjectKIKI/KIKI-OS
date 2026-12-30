@@ -235,6 +235,8 @@ class Ki2CiTests(unittest.TestCase):
                     with mock.patch.object(ki2ci, "package_artifacts", return_value={}):
                         body = getattr(instance, method_name)()
                     self.assertIn(b"KIKI", body)
+                    if method_name == "dashboard_page":
+                        self.assertNotIn(b'id="ki-clock"', body)
             server.close()
 
 

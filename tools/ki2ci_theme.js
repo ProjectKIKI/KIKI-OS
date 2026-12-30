@@ -456,7 +456,8 @@ if (releaseSpace) {
     return response.json();
   }).then(rows => {
     if (!Array.isArray(rows) || !rows.length) throw Error();
-    releaseSpace.replaceChildren();
+    const same = releaseSpace.dataset.ledger && rows.every(row => row.ledger_id === releaseSpace.dataset.ledger);
+    releaseSpace.textContent = same ? "컴파일러와 릴리즈 워커의 예약 폴더 일치" : "공유 예약 미확인 · 두 워커의 경로를 확인하세요.";
     for (const row of rows) {
       const line = document.createElement("p");
       const size = bytes => (bytes / 1024 ** 3).toFixed(2) + " GiB";

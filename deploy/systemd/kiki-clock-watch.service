@@ -1,0 +1,9 @@
+[Unit]
+Description=KIKI SSO clock HTTPS checks and administrator notifications
+
+[Service]
+Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=75
+ExecStart=/usr/bin/python3 -B -E -s %h/.local/lib/kiki-clock/ki2clock_watch.py

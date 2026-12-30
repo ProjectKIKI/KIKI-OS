@@ -1,0 +1,11 @@
+[Unit]
+Description=KIKI daily retention of failed ISO and package fragments
+
+[Timer]
+OnCalendar=*-*-* 05:45:00 Asia/Seoul
+RandomizedDelaySec=10min
+Persistent=true
+Unit=kiki-failed-artifacts.service
+
+[Install]
+WantedBy=timers.target

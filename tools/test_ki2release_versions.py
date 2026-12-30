@@ -50,11 +50,18 @@ class VersionTests(unittest.TestCase):
         self.base=self.root/'base';(self.base/'recipes').mkdir(parents=True)
         self.lib=release.Library(self.root/'store',self.backend,self.base,self.root/'sources',self.root/'native')
         self.lib.catalog['binaries']['a'*64]={'name':'demo','arch':'x86_64'}
+        # Legacy catalog entries without size require a stored object for preflight.
+        (self.lib.root/'objects'/('a'*64)).write_bytes(b'legacy package')
         for name in ['one','two']:
             release.save(self.lib.root/'snapshots'/name/'manifest.json',{'id':name,'packages':{'demo':'a'*64},'validation_scope':'SHA 확인','created_at':'2026-10-25'})
 
     def submit(self,**kwargs):
         return self.lib.submit('iso',dict(snapshot='one',profile='gnome50',release_version='2026.10-r1',**kwargs))
+
+    def test_missing_legacy_package_blocks_iso_submission(self):
+        (self.lib.root/'objects'/('a'*64)).unlink()
+        with self.assertRaisesRegex(ValueError,'ISO 패키지 크기'):
+            self.submit()
 
     def test_version_pins_snapshot_and_repeated_builds_preserve_previous_jobs(self):
         first=self.submit();second=self.submit()
@@ -69,7 +76,7 @@ class VersionTests(unittest.TestCase):
 
     def test_same_os_version_can_pin_separate_verified_cpu_variants(self):
         self.submit()
-        self.lib.catalog['binaries']['b'*64]={'name':'demo','arch':'x86_64','cpu_profile':'x86-64-v3','cpu_validation':'runtime-verified'}
+        self.lib.catalog['binaries']['b'*64]={'name':'demo','arch':'x86_64','cpu_profile':'x86-64-v3','cpu_validation':'runtime-verified','size':1024}
         release.save(self.lib.root/'snapshots/v3/manifest.json',{'id':'v3','packages':{'demo':'b'*64}})
         self.lib.submit('iso',dict(snapshot='v3',profile='gnome50',release_version='2026.10-r1',cpu_profile='x86-64-v3'))
         pins=self.lib.release_versions()[0]['targets']

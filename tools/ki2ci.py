@@ -46,6 +46,7 @@ import ki2autobackup
 import ki2sources
 import ki2buildops
 import ki2storage
+import ki2clock_view
 from contextlib import ExitStack, contextmanager
 
 
@@ -1719,6 +1720,20 @@ def make_handler(server: BuildServer):
             if parsed.path == "/":
                 self.send_html(self.dashboard_page())
                 return
+            if parsed.path in ("/api/clock", "/api/clock-watch.js"):
+                if self.headers.get("X-KIKI-Role") != "admin":
+                    self.send_error(HTTPStatus.FORBIDDEN)
+                    return
+                if parsed.path == "/api/clock":
+                    self.send_json(ki2clock_view.status())
+                else:
+                    body = ki2clock_view.SCRIPT.encode("utf-8")
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "application/javascript; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                return
             if parsed.path == "/jobs":
                 self.send_html(self.jobs_page())
                 return
@@ -1873,7 +1888,9 @@ def make_handler(server: BuildServer):
                     actor=self.headers['X-KIKI-Actor']
                     try:
                         if fields.get('confirm')!='yes':raise ValueError('실행 확인이 필요합니다.')
-                        if fields.get('action')=='drill':
+                        if fields.get('action')=='backup':
+                            ki2storage.web_backup(server.retention,fields.get('token'),actor)
+                        elif fields.get('action')=='drill':
                             server.retention.drill(fields.get('token'),actor)
                         else:
                             server.retention.change(fields.get('action'),fields,actor)
@@ -2035,6 +2052,7 @@ def make_handler(server: BuildServer):
                 + metric("Profiles", overview["profile_count"], href="/profiles")
                 + metric("완료 ISO", '—', release='isos', href="/iso-build")
                 + "</div>"
+                + (ki2clock_view.panel() if getattr(self, "headers", {}).get("X-KIKI-Role") == "admin" else "")
                 + "<div class='tl-dashboard'><div><div class='panel'><h2>최근 14일 빌드 결과 · 한국시간</h2>"
                 + build_history(jobs) + "</div>"
                 + "<div class='panel'><h2>Recent Jobs</h2>"

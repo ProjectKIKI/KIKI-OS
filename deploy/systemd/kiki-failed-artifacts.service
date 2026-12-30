@@ -1,0 +1,15 @@
+[Unit]
+Description=KIKI verified backup retention for failed build artifacts
+ConditionPathIsMountPoint=/build-kikios
+ConditionPathIsMountPoint=/kiki-backups
+
+[Service]
+Type=oneshot
+Nice=15
+IOSchedulingClass=idle
+UMask=0077
+Environment=KIKI_BUILD_SOURCE=%h/.local/lib/kiki-failed-artifacts
+Environment=KIKI_BASE=/build-kikios/kiki-build/candidates/mesa-native-20261023
+Environment=KIKI_MIRROR=/kiki-backups/archives/web-transition-fa68348/data
+ExecStart=/usr/bin/python3 -I -B ${KIKI_BUILD_SOURCE}/tools/ki2artifact_retention.py --base ${KIKI_BASE} --backup ${KIKI_MIRROR} --apply
+TimeoutStartSec=5min

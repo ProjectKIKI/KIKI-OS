@@ -1,0 +1,9 @@
+[Unit]
+Description=KIKI storage dashboard status export
+ConditionPathIsMountPoint=/build-kikios
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 -I -B %h/.local/lib/kiki-storage-view/ki2storage_report.py /build-kikios/kiki-build/candidates/mesa-native-20261023
+TimeoutStartSec=40s

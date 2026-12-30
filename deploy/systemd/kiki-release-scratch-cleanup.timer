@@ -1,0 +1,7 @@
+[Unit]
+Description=Daily archived failed ISO scratch check
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1d
+[Install]
+WantedBy=timers.target

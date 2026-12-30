@@ -60,7 +60,9 @@ class ThemeTests(unittest.TestCase):
     def test_login_keeps_form_and_serves_no_external_dependencies(self):
         body=theme.public_page('로그인',"<form method='post' action='/login'><input name='_csrf' value='test'><button>로그인</button></form>").decode()
         self.assertIn({'method':'post','action':'/login'},Forms(body).forms)
-        self.assertIn('TERMINAL LAB',body)
+        self.assertIn('KIKIOS 홈',body)
+        self.assertIn('src="/build-brand/wordmark.png"',body)
+        self.assertIn('href="/build-brand/icon.png"',body)
         self.assertNotIn('https://',body)
         self.assertNotIn('/users',body)
 

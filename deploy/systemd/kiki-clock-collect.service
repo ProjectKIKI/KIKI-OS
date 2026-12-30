@@ -1,0 +1,10 @@
+[Unit]
+Description=KIKI SSO clock read-only NTP sampler
+
+[Service]
+# Set KIKI_CLOCK_KEYCLOAK_HOST via a private drop-in when the kiki-keycloak alias is unavailable.
+Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=25
+ExecStart=/usr/bin/python3 -B -E -s %h/.local/lib/kiki-clock/ki2clock_collect.py

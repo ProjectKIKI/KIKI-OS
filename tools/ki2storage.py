@@ -158,6 +158,7 @@ def ledger(clean=False):
     """Optional shared directory for compiler and release workers on the same host."""
     value=os.getenv('KIKI_SPACE_LEDGER')
     if not value:
+        check(os.getenv('KIKI_REQUIRE_LEDGER')!='1','공유 예약 필수 · 경로 미설정')
         yield None,{}
         return
     import fcntl
@@ -172,6 +173,7 @@ def ledger(clean=False):
                     fcntl.flock(file,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 except BlockingIOError:
                     for dev,size in json.load(file).items():
+                        check(type(size)==int and size>=0,'공유 예약 데이터 오류')
                         busy[dev]=busy.get(dev,0)+size
                 else:
                     if clean:path.unlink()
@@ -186,7 +188,7 @@ def evaluate(request,busy=None):
 
 
 @contextmanager
-def capacity(request, *, hold=True):
+def _capacity(request, *, hold=True):
     ticket=None
     try:
         with ledger(clean=hold) as (root,busy):
@@ -395,7 +397,7 @@ class Retention:
         self.log(actor,'완료 '+action,key)
 
     def change(self,action,data,actor):
-        with self.lock,self.store.lock:
+        with self.lock,self.store.lock,worker_gate(True):
             settings=self.settings()
             if action=='disable':
                 settings.update(enabled=False,pending={})
@@ -436,19 +438,22 @@ class Retention:
             settings=self.settings()
             if not settings['enabled']:
                 return
-            with self.store.lock:
+            with self.store.lock,worker_gate(True):
                 plan=self.preview()
                 if plan['active']:
                     return
                 pending={}
+                applied=0
                 for item in plan['items']:
                     if item['action']=='held':
                         continue
                     key=item['job']
                     previous=settings['pending'].get(key,{})
-                    if previous.get('digest')!=digest(item):
+                    if (not isinstance(previous,dict) or previous.get('digest')!=digest(item)
+                            or type(previous.get('due')) not in (float,int) or previous['due']<=0):
                         pending[key]=dict(digest=digest(item),due=self.clock()+DAY)
-                    elif previous['due']<=self.clock():
+                    elif previous['due']<=self.clock() and applied<3:
+                        applied+=1
                         self.apply(item,item['action'],'자동 정리')
                     else:
                         pending[key]=previous
@@ -479,11 +484,23 @@ class Retention:
             path,expected=archive_info(self.root)
             check(expected==token,'백업이 변경되었습니다.')
             check(not getattr(self,'drilling',False),'복구 검사 진행 중')
-            self.drilling=True
             self.log(actor,'격리 복구 검사 시작')
+            self.drilling=True
         def run():
             try:
-                import sqlite3
+                with worker_gate(True):
+                    check(archive_info(self.root)==(path,expected),'백업 변경')
+                    result=verify()
+                message=f"격리 복구 검사 통과 · 파일 {result['files']}개 · 복구 사본의 세션 폐기 {result['restored_sessions_revoked']}건"
+            except Exception as exc:
+                message='격리 복구 검사 실패 · '+type(exc).__name__
+            with self.lock:
+                self.drilling=False
+                self.log(actor,message,expected)
+        def verify():
+            import sqlite3,fcntl
+            with (path.parent/'.backup.lock').open('a+b') as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 check(ops.sha(path)==expected,'백업 SHA 불일치')
                 with tempfile.TemporaryDirectory(prefix='.ki2-drill-',dir=path.parent) as tmp:
                     dest=Path(tmp)/'restored'
@@ -491,22 +508,27 @@ class Retention:
                     for db in (dest/'components/auth').glob('*.sqlite3'):
                         with closing(sqlite3.connect(db)) as conn:
                             check(conn.execute('PRAGMA integrity_check').fetchone()[0]=='ok','인증 DB 손상')
+                            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
+                                check(not conn.execute('SELECT 1 FROM sessions LIMIT 1').fetchone(),'세션 폐기 실패')
                     check(ops.sha(path)==expected,'검사 중 백업 변경')
-                    message=f"격리 복구 검사 통과 · {result['files']}개 · 세션 {result['restored_sessions_revoked']}개 폐기"
-            except Exception as exc:
-                message='격리 복구 검사 실패 · '+(str(exc) if isinstance(exc,ValueError) else type(exc).__name__)
-            with self.lock:
-                self.drilling=False
-                self.log(actor,message,expected)
+                    return result
         self.drill_thread=threading.Thread(target=run,daemon=True,name='ki2-restore-test')
-        self.drill_thread.start()
+        try:
+            self.drill_thread.start()
+        except Exception:
+            self.drilling=False
+            raise
 
 
 def archive_info(root):
     value=os.getenv('KIKI_BACKUP_ROOT')
     check(value and Path(value).is_absolute(),'백업 볼륨 경로 미설정')
-    folder=Path(value).resolve(strict=True)
-    status=read(root/'backup-status.json')
+    folder,reason=destination(root)
+    check(folder,reason)
+    latest=root/'storage-control/verified.json'
+    if latest.is_file():
+        backup_plan(root)
+    status=read(latest if latest.is_file() else root/'backup-status.json')
     path=Path(status.get('archive',''))
     check(status.get('status')=='passed' and path.is_absolute() and path.parent==folder and
           re.fullmatch(r'kiki-[a-zA-Z0-9_-]+\.tar\.gz',path.name) and path.is_file() and not linked(path),
@@ -537,23 +559,26 @@ def dashboard(config):
            ('산출물',config.repo_root/'dist',0),('게시 준비',config.publish_dir,0),
            ('임시',Path(os.getenv('TMPDIR','/tmp')) if os.name=='posix' else config.artifact_root,0)]
     backup=os.getenv('KIKI_BACKUP_ROOT')
-    if backup and Path(backup).is_dir():
+    target,reason=destination(config.artifact_root)
+    if target:
         paths.append(('백업·복구',Path(backup),0))
     with ledger() as (_,busy):
         rows=volumes(paths,budget(config.artifact_root,'package')[1],busy)
         cases=[evaluate(build_request(config,k),busy) for k in ('package','kernel','stage2','installer-iso','release')]
-    return dict(disks=rows,cases=cases,backup_connected=any('백업·복구' in r['roles'] for r in rows))
+    return dict(disks=rows,cases=cases,backup_state=reason,ledger_id=ledger_id(),backup_connected=any('백업·복구' in r['roles'] for r in rows))
 
 
 def dashboard_html(config):
     data=dashboard(config)
-    html='<section class="panel"><h2>디스크별 여유 공간</h2><p>같은 파일시스템의 경로를 합산합니다. 아래 첫 표는 작업 추가 전 상태입니다.</p>'
+    blocked=[label for label,case in zip(['KI2','커널','Stage 2','ISO','전체 릴리즈'],data['cases']) if not case['ok']]
+    html='<section class="panel"><h2>저장 공간과 복구 상태</h2>'
+    html+='<p><strong>'+('공간 부족 · '+', '.join(blocked) if blocked else '현재 공간 기준 충족')+'</strong></p>'
+    html+='<p>'+escape(data['backup_state'])+' · <a href="/operations/storage">백업·검증 및 자동 정리 관리</a></p></section>'
+    html+='<section class="panel"><h2>디스크별 여유 공간</h2><p>같은 파일시스템의 경로를 합산합니다. 아래 첫 표는 작업 추가 전 상태입니다.</p>'
     html+=disk_table(data['disks'])
-    if not data['backup_connected']:
-        html+='<p>백업 볼륨 미연결 · 대상 디스크의 여유 공간을 확인할 수 없습니다.</p>'
-    html+='<div id="storage-release" aria-live="polite">릴리즈 워커 용량 확인 중</div></section>'
+    html+='<div id="storage-release" data-ledger="'+data['ledger_id']+'" aria-live="polite">릴리즈 워커 용량 확인 중</div></section>'
     html+='<section class="panel"><h2>작업별 최대 임시 공간 사전 검사</h2><p>설정된 예상치입니다. 등록 및 실행 직전에 다시 검사합니다. '
-    html+=('공유 예약 사용 중' if data['cases'][0]['shared'] else '워커 간 공유 예약 미설정')+'</p>'
+    html+=('이 워커의 예약 활성' if data['cases'][0]['shared'] else '워커 간 공유 예약 미설정')+'</p>'
     for case,label in zip(data['cases'],['KI2 패키지','커널','Stage 2','설치 ISO','전체 릴리즈']):
         html+='<details><summary>'+label+' · '+('충족' if case['ok'] else '공간 부족')+'</summary>'+disk_table(case['disks'])+'</details>'
     return html+('<details><summary>공간 정책 설정</summary><p>각 워커의 상태 폴더에 있는 '
@@ -576,18 +601,26 @@ def preview_html(manager,admin):
                 f'<button>{label}</button></form>')
     def date(value):
         return time.strftime('%Y-%m-%d %H:%M',time.gmtime(value+9*3600))
-    html='<section class="panel"><h2>보존·정리 미리보기</h2><p>최근 완료 10건과 완료 후 7일 이내 작업을 보호합니다. 임시 work만 대상으로 하며 패키지·ISO·로그·입력·안정본·복구본은 유지합니다.</p>'
+    import ki2storage_view as view
+    report=view.snapshot() if admin else {}
+    html=view.overview(sys.modules[__name__],manager,plan,report,admin)
+    if admin:
+        html+=view.scheduled(report)
+    html+='<section class="panel" id="kv-queue"><h2>빌드 임시 작업 · 보존·정리 미리보기</h2><p>임시 work 폴더만 관리합니다. 정상 패키지·ISO·로그·안정본·복구본은 유지합니다.</p>'
     if not admin:
         html+='<p>관리자만 정리 정책 변경과 복구를 실행할 수 있습니다.</p>'
     if plan['active']:
         html+='<p role="alert">정리 보류 · '+escape(', '.join(plan['active']))+'</p>'
-    html+='<p>자동 정리 '+('켜짐' if plan['enabled'] else '꺼짐')+' · 매시간 점검 · 자동 실행 24시간 전 예고 · 격리 후 7일간 삭제 금지 · 한국시간</p>'
+    html+='<p>자동 정리 '+('켜짐' if plan['enabled'] else '꺼짐')+' · 매시간 최대 3건 · 공유 예약 시 다른 워커 작업 중 보류 · 자동 실행 24시간 전 예고 · 격리 후 7일간 삭제 금지 · 한국시간</p>'
     if plan['enabled']:
         html+=form('disable','자동 정리 끄기')
     elif shutil.rmtree.avoids_symlink_attacks:
         html+=form('enable','자동 격리 및 만료 삭제 켜기')
     else:
         html+='<p>이 워커에서는 수동 격리 및 복구만 지원합니다.</p>'
+    for action,title in [('isolate','격리 후보'),('held','복구 보호 중'),('purge','삭제 가능')]:
+        group=[r for r in plan['items'] if r['action']==action]
+        html+='<strong>'+title+' '+str(len(group))+'건 · '+gib(sum(r['bytes'] for r in group))+'</strong>　'
     html+='<p>격리 시 공간은 그대로 유지됩니다. 삭제 가능 파일 합계 '+gib(sum(r['bytes'] for r in plan['items'] if r['action']=='purge'))+' · 실제 회수량은 디스크 구성에 따라 다릅니다.</p>'
     html+='<table><thead><tr><th>빌드 작업</th><th>상태</th><th>파일·크기</th><th>자동 실행 예정</th><th>관리</th></tr></thead><tbody>'
     for item in plan['items']:
@@ -615,15 +648,157 @@ def preview_html(manager,admin):
     html+='<details><summary>보호된 임시 작업 '+str(len(plan['protected']))+'건</summary>'
     for row in plan['protected']:
         html+='<p>'+escape(row['job']+' · '+row['reason'])+'</p>'
-    html+='</details></section><section class="panel"><h2>격리 복구 검사</h2>'
+    html+='</details></section>'
+    html+='<section class="panel"><h2>격리 복구 검사</h2>'
     try:
         archive,expected=archive_info(manager.root)
         html+='<p>'+escape(archive.name)+' · 복원한 임시 사본만 검사하고 종료 시 제거합니다. 운영 파일에는 적용하지 않습니다.</p>'
         html+=form('drill','복구 검사 시작',token=expected)
     except (ValueError,OSError,KeyError):
         html+='<p>검증된 tar 백업이 연결되지 않았습니다. XFS 전체 복구는 별도 백업 서비스에서 검사합니다.</p>'
-    html+='<h3>최근 처리 내역</h3>'
-    log=manager.state/'history.json'
-    for row in (read(log)[:20] if log.is_file() else []):
-        html+='<p>'+escape(' · '.join([date(row['at']),row['actor'],row['action'],row['job']]))+'</p>'
+    html+='</section>'
+    html+=view.history(manager,report,admin)
+    html+=backup_panel(manager,form)
+    html+='<section class="panel">'
     return html+'<a href="/operations/storage">새로고침</a> · <a href="/operations">운영·복구</a></section>'
+
+def ledger_id():
+    name=os.getenv('KIKI_SPACE_LEDGER')
+    if not name:
+        return ''
+    root=Path(name)
+    check(root.is_absolute() and root.is_dir() and not root.is_symlink(),'공유 예약 경로 확인 필요')
+    info=root.stat()
+    return digest([info.st_dev,info.st_ino])[:20]
+
+
+@contextmanager
+def worker_gate(exclusive=False):
+    """Only hold a lock during work. A process crash releases it automatically."""
+    value=os.getenv('KIKI_SPACE_LEDGER')
+    if not value:
+        check(os.getenv('KIKI_REQUIRE_LEDGER')!='1','공유 예약 필수 · 경로 미설정')
+        yield
+        return
+    import fcntl
+    ledger_id()
+    with (Path(value)/'maintenance.lock').open('a+b') as handle:
+        mode=fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        try:
+            fcntl.flock(handle,mode|fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('다른 워커 작업 또는 백업·복구 진행 중') from None
+        yield
+
+
+@contextmanager
+def capacity(request, *, hold=True):
+    with worker_gate():
+        with _capacity(request,hold=hold) as report:
+            yield report
+
+
+def destination(root):
+    raw=os.environ.get('KIKI_BACKUP_ROOT','')
+    if os.name!='posix':
+        return None,'Linux 백업 워커 필요'
+    if not raw:
+        return None,'백업 경로 미설정 · 호스트 연결 여부 미확인'
+    p=Path(raw)
+    try:
+        if not p.is_absolute() or p.resolve()!=p or not p.is_dir():
+            return None,'워커에서 백업 경로 접근 불가'
+        if p.stat().st_dev==existing(root).stat().st_dev:
+            return None,'작업과 같은 디스크 · 백업 차단'
+        if p.stat().st_mode & 0o077 or p.stat().st_uid!=os.geteuid() or not os.access(p,os.R_OK|os.W_OK|os.X_OK):
+            return None,'백업 디렉터리 권한 확인 필요 (0700)'
+        return p,'별도 백업 디스크 접근 가능'
+    except OSError:
+        return None,'백업 볼륨 확인 실패'
+
+
+def backup_plan(root):
+    folder,reason=destination(root)
+    check(folder,reason)
+    check(ledger_id(),'공유 예약 경로 필요')
+    config=os.environ.get('KIKI_WEB_BACKUP_CONFIG')
+    check(config and Path(config).is_absolute(),'웹 백업 정책 미설정')
+    policy=Path(config)
+    check(policy.is_file() and not linked(policy) and not (policy.stat().st_mode & 0o022),'웹 백업 정책 권한 오류')
+    spec=read(policy)
+    check(isinstance(spec,dict) and isinstance(spec.get('components'),dict),'백업 정책 형식 오류')
+    paths=spec['components']
+    check(paths and all(isinstance(v,str) for v in paths.values()) and set(paths)<=ops.COMPONENTS,'백업 범위 오류')
+    marker=folder/'.ki2-volume'
+    check(not marker.is_symlink() and marker.is_file() and spec.get('volume_id')
+          and marker.read_text().strip()==spec['volume_id'],'백업 볼륨 식별 불일치')
+    for source in paths.values():
+        p=Path(source)
+        check(p.is_absolute() and p.resolve()==p and p.is_dir() and p.parent!=p and
+              p.stat().st_dev!=folder.stat().st_dev and not (root/'storage-control').is_relative_to(p),
+              '백업 입력 경로 또는 디스크 분리 확인 필요')
+    limit=spec.get('max_total_bytes',2*GIB)
+    check(type(limit)==int and limit>0,'백업 보관 한도 오류')
+    data=dict(destination=str(folder),components=paths,scope='selected',max_total_bytes=limit,
+              status_file=str(root/'storage-control/web-backup.json'))
+    return data,digest([data,ledger_id(),spec['volume_id'],folder.stat().st_dev,folder.stat().st_ino])
+
+
+def web_backup(manager,token,actor):
+    import ki2autobackup
+    with manager.lock,manager.store.lock:
+        check(not linked(manager.state),'관리 경로 오류')
+        config,expected=backup_plan(manager.root)
+        check(expected==token,'백업 계획이 변경되었습니다.')
+        check(not manager.preview()['active'],'진행 중인 작업이 있습니다.')
+        manager.log(actor,'선택 백업·복구 검사 요청')
+        manager.drilling=True
+    def run():
+        message='백업 보류'
+        try:
+            with worker_gate(True):
+                check(backup_plan(manager.root)[1]==token,'백업 대상 변경')
+                result=ki2autobackup.run(config)
+                if result['status']=='passed':
+                    save(manager.state/'verified.json',result)
+                    message='선택 백업·격리 복구 통과 · '+str(result['backup']['files'])+'개'
+                else:
+                    message='백업·복구 검사 실패 또는 보류 · 기존 백업 유지'
+        except Exception as exc:
+            message='백업 보류 · '+(str(exc) if isinstance(exc,ValueError) else type(exc).__name__)
+        finally:
+            with manager.lock:
+                manager.drilling=False
+                manager.log(actor,message)
+    manager.drill_thread=threading.Thread(target=run,daemon=True,name='ki2-web-backup')
+    try:
+        manager.drill_thread.start()
+    except Exception:
+        manager.drilling=False
+        raise
+
+
+def backup_panel(manager,form):
+    html='<section class="panel"><h2>선택 백업과 복구 검증</h2><p>기존 백업과 운영 파일을 덮어쓰지 않습니다. 선택한 구성의 검증은 전체 서버 복구와 별개입니다.</p>'
+    try:
+        spec,key=backup_plan(manager.root)
+        html+='<p>백업 대상 · '+escape(', '.join(sorted(spec['components'])))+' · 보관 한도 '+gib(spec['max_total_bytes'])+'</p>'
+        html+=form('backup','백업 생성 및 격리 복구 검사',token=key)
+    except (OSError,ValueError,TypeError):
+        html+='<p>'+escape(destination(manager.root)[1])+' · 공유 예약과 볼륨 식별 정책 확인 후 실행 가능합니다.</p>'
+    status=manager.state/'web-backup.json'
+    if status.is_file():
+        try:
+            latest=read(status)
+            state={'passed':'검증 통과','failed':'실패','deferred':'보류'}.get(latest['status'],'확인 필요')
+            html+='<p>최근 백업 시도 · '+escape(latest['at'])+' · '+state+'</p>'
+        except (KeyError,TypeError,OSError,ValueError):
+            html+='<p>백업 시도 기록 확인 필요</p>'
+    verified=manager.state/'verified.json'
+    if verified.is_file():
+        try:
+            v=read(verified)
+            html+='<p>최근 검증 성공 · '+escape(v['at'])+' · SHA-256 '+escape(v['backup']['sha256'])+'</p>'
+        except (ValueError,KeyError,OSError,TypeError):
+            html+='<p>검증 기록 확인 필요</p>'
+    return html+'</section>'

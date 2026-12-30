@@ -1,0 +1,6 @@
+[Unit]
+Description=Conservative archived failed ISO scratch cleanup
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 -B /build-kikios/kiki-build/candidates/mesa-native-20261023/web-deploy-fa68348/release-scratch-cleanup.py

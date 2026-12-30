@@ -647,6 +647,8 @@ def make_handler(lib):
                         rows=ki2storage.volumes([(name,lib.root/folder,0) for name,folder in
                             [('ISO','jobs'),('패키지','objects'),('후보','snapshots'),('회귀 검사','tmp')]],
                             ki2storage.budget(lib.root,'iso')[1],busy)
+                    for row in rows:
+                        row['ledger_id']=ki2storage.ledger_id()
                     self.reply(200,json.dumps(rows).encode(),'application/json')
                     return
                 if p.path in {'/releases/validation','/api/releases/validation'}:
