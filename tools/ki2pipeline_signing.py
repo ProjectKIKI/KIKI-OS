@@ -76,10 +76,38 @@ def inputs_for(lib, job, key_id):
                 purpose='evaluation', targets=targets, actor='build-pipeline')
 
 
+def standalone_iso_inputs(lib, job, key_id):
+    result = job['result']
+    snapshot = job['values']['snapshot']
+    parent_id = re.fullmatch(r'ci-([a-f0-9]{32})', snapshot)
+    stable.check(parent_id is not None, 'Standalone ISO requires a pinned Git snapshot')
+    parent = lib.job(parent_id[1])
+    digest = result['snapshot_manifest_sha256']
+    stable.check(parent['kind'] == 'pipeline' and parent['status'] == 'succeeded'
+                 and parent['result']['snapshot'] == snapshot
+                 and parent['result']['manifest_sha256'] == digest,
+                 'ISO and source snapshot provenance do not match')
+    stable.check(stable.sha(stable.read(lib.root/'snapshots'/snapshot/'manifest.json')) == digest,
+                 'Snapshot manifest changed')
+    commit = parent['values'].get('commit')
+    stable.check(isinstance(commit, str) and re.fullmatch(r'[a-f0-9]{40}', commit),
+                 'Missing pinned source commit')
+    filename, sha256 = result['file'], result['sha256']
+    stable.check(artifacts.NAME.fullmatch(filename) and filename.endswith('.iso')
+                 and re.fullmatch(r'[a-f0-9]{64}', sha256), 'Invalid ISO output')
+    return dict(release='ci-'+job['id'], commit=commit, key_id=key_id, purpose='evaluation',
+                actor='build-pipeline', targets=[('iso-checksums', 'SHA256SUMS',
+                f"{sha256}  {filename}\n".encode(), {filename:lib.root/'jobs'/job['id']/filename})])
+
+
 def reconcile(lib, job, store, key_id, *, now=None):
-    if (job['status'] != 'succeeded' or job['kind'] != 'pipeline' or
-            job['values']['mode'] not in MODES or
-            not job.get('result', {}).get('auto_signing')):
+    if job['status'] != 'succeeded' or not job.get('result', {}).get('auto_signing'):
+        return
+    if job['kind'] == 'iso' and not job['values'].get('pipeline_id'):
+        prepare = standalone_iso_inputs
+    elif job['kind'] == 'pipeline' and job['values']['mode'] in MODES:
+        prepare = inputs_for
+    else:
         return
     now = time.time() if now is None else now
     state = job.get('signing_request', {})
@@ -88,17 +116,39 @@ def reconcile(lib, job, store, key_id, *, now=None):
     attempts = state.get('attempts', 0)+1
     try:
         stable.check(job['result']['auto_signing'] == key_id, '작업의 고정 서명 키 불일치')
-        request = store.create_artifact_request(**inputs_for(lib, job, key_id))
+        arguments = prepare(lib, job, key_id)
+        if state.get('requested_by'):
+            arguments['actor'] = state['requested_by']
+        request = store.create_artifact_request(**arguments)
     except (ValueError, OSError, KeyError, sqlite3.Error) as exc:
         lib.update(job, signing_request=dict(status='retry', attempts=attempts,
-                   retry_at=now+min(3600, 15*2**min(attempts-1,8)), error=str(exc)[:500]))
+                   requested_by=state.get('requested_by'), retry_at=now+min(3600, 15*2**min(attempts-1,8)), error=str(exc)[:500]))
     else:
         lib.update(job, signing_request=dict(status='created', attempts=attempts, id=request))
+
+
+def retry_iso(lib, job_id, expected_sha256, actor):
+    """Schedule only reconciliation; never enqueue a new build."""
+    config = getattr(lib, 'artifact_signing', None)
+    stable.check(bool(config), 'Signing is not configured')
+    job = lib.job(job_id)
+    stable.check(job['kind'] == 'iso' and job['status'] == 'succeeded'
+                 and not job['values'].get('pipeline_id')
+                 and job['result']['sha256'] == expected_sha256,
+                 'Only the selected completed standalone ISO can be retried')
+    state = job.get('signing_request', {})
+    if state.get('status') in {'created', 'queued'}:
+        return
+    standalone_iso_inputs(lib, job, config[1])
+    result = dict(job['result'], auto_signing=config[1])
+    lib.update(job, result=result, signing_request=dict(status='queued',
+               attempts=state.get('attempts', 0), requested_by=actor))
 
 
 def tick(lib):
     config = getattr(lib, 'artifact_signing', None)
     if config:
-        for job in lib.jobs():
-            reconcile(lib, job, *config)
+        for entry in lib.jobs():
+            with lib.lock:
+                reconcile(lib, lib.job(entry['id']), *config)
 

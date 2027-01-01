@@ -258,7 +258,7 @@ def render(store, csrf, service_enabled=False):
         value = stable.parse(row['manifest'])
         state = ('키 폐기' if not row['active'] else '승인 완료' if row['approved_by']
                  else '검증 완료' if row['verified_by'] else '서명 대기')
-        parts.append(f'<article id="artifact-{rid}"><h3>{escape(value["release"])} · '
+        parts.append(f'<article id="artifact-{rid}" data-desktop-manifest="{stable.sha(row["manifest"])}"><h3>{escape(value["release"])} · '
                      f'{escape(value["purpose"])} · {state}</h3><p>요청 <code>{rid}</code> · '
                      f'요청서 SHA-256 <code>{stable.sha(row["manifest"])}</code></p>'
                      f'<p>커밋 <code>{escape(value["commit"])}</code> · 키 지문 '
@@ -273,6 +273,10 @@ def render(store, csrf, service_enabled=False):
                          f'<input type="hidden" name="request" value="{rid}">'
                          '<label>Signing Agent 결과 JSON<textarea name="result" required></textarea></label>'
                          '<button type="submit">서명 검증</button></form>')
+        if value['purpose'] == 'evaluation' and row['active'] and not row['verified_by']:
+            parts.append('<p><button type="button" class="desktop-artifact-sign">'
+                         'PC에서 평가 서명하기</button> <span class="desktop-artifact-status" '
+                         'role="status"></span></p>')
         if service_enabled and row['active'] and not row['verified_by']:
             parts.append('<form method="post" action="/release-signing/artifact-dispatch">'+csrf+
                          f'<input type="hidden" name="request" value="{rid}">'

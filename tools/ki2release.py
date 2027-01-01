@@ -274,7 +274,8 @@ class Library:
                     if git_source or j.get('catalog'):
                         manifest=self.repo.read_package_manifest(path)
                         recipe=job_recipes.get(manifest['name'])
-                        if not recipe or recipe.digest!=manifest.get('recipe_digest'):
+                        if not recipe or (recipe.digest!=manifest.get('recipe_digest')
+                                          and not registered_desktop_recipe(metadata,j,recipe,manifest)):
                             raise ValueError('Git 작업의 패키지 명세 지문이 산출물과 다릅니다: '+path.name)
                         source=dict(recipe.source)
                         if git_source:provenance['git']=git_source
@@ -599,8 +600,11 @@ class Library:
                         for r in records:
                             if sha(self.root/'objects'/r['sha256'])!=r['sha256']:raise ValueError('보관 파일 SHA 불일치: '+r['file'])
                         result={'passed':True,'objects_checked':len(records),'binaries':len(self.catalog['binaries']),'sources':len(self.catalog['sources'])}
-                    if (getattr(self, 'artifact_signing', None) and j['kind']=='pipeline'
-                            and j['values']['mode'] in ki2pipeline_signing.MODES):
+                    pipeline_signing = (j['kind']=='pipeline'
+                                        and j['values']['mode'] in ki2pipeline_signing.MODES)
+                    standalone_signing = (j['kind']=='iso' and not j['values'].get('pipeline_id')
+                                          and re.fullmatch(r'ci-[a-f0-9]{32}', j['values']['snapshot']))
+                    if getattr(self, 'artifact_signing', None) and (pipeline_signing or standalone_signing):
                         result['auto_signing'] = self.artifact_signing[1]
                     self.update(j,status='succeeded',phase='완료',result=result,finished_at=now())
                 except Exception as e:
@@ -620,6 +624,26 @@ def render(title,body,refresh=False):
     return ("<!doctype html><html lang='ko'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><script src='/build-console.js' defer></script>"+('<meta http-equiv="refresh" content="5">' if refresh else '')+f'<title>{esc(title)} · KIKI OS</title>'+'''<style>
 body{margin:0;background:#f4f6f8;color:#20242c;font:14px system-ui}header{background:#20242c;color:white;padding:20px 26px}h1{font-size:22px;margin:0}nav{display:flex;flex-wrap:wrap;background:#2a303a;padding:0 18px}nav a{color:#e3e9f2;text-decoration:none;padding:12px}main{max-width:1300px;margin:auto;padding:24px}.panel{background:white;border:1px solid #d9dee7;border-radius:8px;padding:20px;margin-bottom:18px;overflow:auto}h2{font-size:18px;margin:0 0 14px}table{width:100%;border-collapse:collapse}td,th{padding:10px;text-align:left;border-bottom:1px solid #e0e5ed;vertical-align:top}th{font-size:12px;color:#526071;background:#f8f9fb}a{color:#1f5fbf}button{border:0;background:#1f5fbf;color:white;padding:9px 14px;border-radius:5px;cursor:pointer}input,select{padding:9px;border:1px solid #bcc5d0;border-radius:5px;font:inherit;max-width:100%}.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;width:100%}.fields label{display:grid;gap:8px}.wide{grid-column:1/-1;width:100%}.tabs{display:flex;gap:18px;flex-wrap:wrap}.tabs [aria-current=page]{font-weight:700;border-bottom:2px solid #1f5fbf}textarea{font:inherit;padding:9px;border:1px solid #bcc5d0;border-radius:5px;max-width:100%;box-sizing:border-box}form.fields{display:grid}form{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:10px 0}label{font-weight:650}small,.muted{color:#667085}code{overflow-wrap:anywhere}pre{background:#141922;color:#e3ebf7;padding:16px;max-height:420px;overflow:auto;white-space:pre-wrap}.good{color:#16703a}.bad{color:#b42318}.tag{padding:3px 8px;background:#edf1f6;border-radius:4px;display:inline-block}.notice{background:#eef3fa;padding:14px;border-left:3px solid #1f5fbf;line-height:1.6}@media(max-width:700px){main{padding:12px}.panel{padding:14px}nav a{padding:10px 8px}}
 </style></head><body><header>'''+f'<h1>{esc(title)}</h1></header><nav>'+''.join(f"<a href='{path}'>{label}</a>" for path,label in nav)+f'</nav><main>{body}</main></body></html>').encode('utf-8')
+
+
+def registered_desktop_recipe(metadata, job, recipe, manifest):
+    # The registered DE packager records the raw TOML SHA, while KI2 records the
+    # normalized recipe digest separately in its immutable build inputs.
+    source = job.get('source') or {}
+    name = 'kiki-de-preview'
+    if (job.get('package') != name or manifest.get('name') != name
+        or source.get('kind') != 'git'
+        or source.get('remote') != 'KIKI-DE-Standalone (registered Git archive)'):
+        return False
+    proof = read(metadata.parent/'build-inputs.json')
+    raw_recipe = metadata.parent/'source/distro/recipes/kiki-de-preview.toml'
+    return (proof.get('job_id') == job['id']
+            and proof.get('source') == {k:v for k,v in source.items() if k not in {'remote','subject'}}
+            and proof.get('recipe_digests',{}).get(name) == recipe.digest
+            and sha(raw_recipe) == source.get('recipe_sha256') == manifest.get('recipe_digest')
+            and str(manifest.get('version')) == str(recipe.version)
+            and str(manifest.get('release')) == str(recipe.release)
+            and manifest.get('arch') == proof.get('arch'))
 
 
 def make_handler(lib):
@@ -720,6 +744,15 @@ def make_handler(lib):
                 length=int(self.headers.get('Content-Length','0'))
                 if not 0<length<=(131072 if self.path.startswith('/releases/') else 32768):raise ValueError('올바르지 않은 요청 크기')
                 data={k:v[0] for k,v in urllib.parse.parse_qs(self.rfile.read(length).decode('utf-8'),max_num_fields=16).items()}
+                signing_job=re.fullmatch(r'/iso-build/jobs/([0-9a-f]{32})/retry-signing',self.path)
+                if signing_job:
+                    actor=self.headers.get('X-KIKI-Actor','')
+                    if self.headers.get('X-KIKI-Role')!='admin' or not actor:
+                        self.reply(403,b'');return
+                    import ki2pipeline_signing
+                    with lib.lock:
+                        ki2pipeline_signing.retry_iso(lib,signing_job[1],data.get('sha256',''),actor)
+                    self.redirect('/iso-build/jobs/'+signing_job[1]);return
                 cloud_job=re.fullmatch(r'/iso-build/jobs/([0-9a-f]{32})/openstack',self.path)
                 if cloud_job:
                     if self.headers.get('X-KIKI-Role')!='admin':self.reply(403,b'');return
@@ -791,6 +824,18 @@ def make_handler(lib):
                 body+=ki2pipeline.details(lib,j)
             if j.get('result'):
                 r=j['result'];body+=result_panel(j['kind'],r)
+                if (j['kind']=='iso' and j['status']=='succeeded'
+                        and not j['values'].get('pipeline_id')
+                        and self.headers.get('X-KIKI-Role')=='admin'
+                        and re.fullmatch(r'ci-[a-f0-9]{32}',j['values']['snapshot'])
+                        and getattr(lib,'artifact_signing',None)):
+                    status=j.get('signing_request') or {}
+                    if status.get('id'):
+                        body+=f"<p><a href='/release-signing#artifact-{esc(status['id'])}'>View signing request</a></p>"
+                    else:
+                        body+=(f"<form method='post' action='/iso-build/jobs/{j['id']}/retry-signing'>"
+                               f"<input type='hidden' name='sha256' value='{esc(j['result']['sha256'])}'>"
+                               "<button>Retry evaluation signing request</button></form>")
                 if j['kind']=='iso':body+=f"<p><a href='/iso-build/jobs/{j['id']}/file'>ISO 다운로드</a> · <a href='/iso-build/jobs/{j['id']}/sha256'>SHA-256 다운로드</a> · <a href='/iso-build/jobs/{j['id']}/report'>검증 명세</a></p>"
                 elif j['kind']=='source':body+=f"<a href='/library/files/source/{r['sha256']}'>소스 다운로드</a>"
                 elif j['kind']=='release':body+=f"<a href='/releases/{esc(r['release_version'])}'>등록한 릴리즈 열기</a>"

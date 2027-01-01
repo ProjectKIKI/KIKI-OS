@@ -546,6 +546,10 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
                 if session.get('role') != 'admin':
                     self.error(403, '릴리즈 서명은 관리자만 열 수 있습니다.')
                     return
+                if path == '/release-signing/desktop-artifact.js':
+                    from ki2ci_signing import DESKTOP_ARTIFACT_JS
+                    self.reply(200, DESKTOP_ARTIFACT_JS.encode('utf-8'), 'application/javascript; charset=utf-8')
+                    return
                 if path == '/release-signing/baseline.json':
                     try:
                         current = signing.channel.current()
@@ -558,7 +562,7 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
                 if path == '/release-signing':
                     from ki2ci_theme import document
                     self.reply(200, document(session, path, '릴리즈 서명',
-                                             (artifact_signing.render(signing, hidden(session['csrf']), signer is not None) + signing_page(signing, hidden(session['csrf'])))).encode('utf-8'))
+                                             (artifact_signing.render(signing, hidden(session['csrf']), signer is not None) + signing_page(signing, hidden(session['csrf'])) + '<script defer src="/release-signing/desktop-artifact.js"></script>')).encode('utf-8'))
                     return
                 artifact = re.fullmatch(r'/release-signing/artifacts/([a-f0-9]{32})/agent\.json',path)
                 if artifact:
