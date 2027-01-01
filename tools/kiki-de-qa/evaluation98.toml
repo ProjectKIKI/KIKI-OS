@@ -1,0 +1,17 @@
+[[recipe]]
+name = "kiki-de-evaluation-iso"
+version = "1.3.1"
+release = 98
+summary = "Private offline KIKI OS evaluation with KIKI DE 98"
+license = "LicenseRef-Local-Evaluation"
+tier = "desktop"
+architectures = ["x86_64"]
+
+[recipe.source]
+type = "local"
+path = "desktop/kiki-de-preview"
+
+[recipe.build]
+system = "custom"
+skip_sysroot = true
+compile = ["echo 'Use the registered evaluation ISO web worker' >&2; exit 1"]
