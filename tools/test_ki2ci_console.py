@@ -108,6 +108,74 @@ class ConsoleTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertTrue(json.loads(body))
 
+    def test_job_actor_queue_cancel_and_retry(self):
+        admin_token, admin = self.store.new_session("admin")
+        password = self.store.create_user("admin", "operator", "operator")
+        self.store.change_password("operator", password, secrets.token_urlsafe(30))
+        operator_token, operator = self.store.new_session("operator")
+        password = self.store.create_user("admin", "viewer", "viewer")
+        self.store.change_password("viewer", password, secrets.token_urlsafe(30))
+        viewer_token, viewer = self.store.new_session("viewer")
+
+        def submit(token, session):
+            self.token = token
+            return self.request("/jobs", {"pipeline": "smoke", "_csrf": session["csrf"],
+                                          "requested_by": "forged-form-value"})[0]
+
+        with patch.object(self.builder, "_start_worker"):
+            self.assertEqual(submit(viewer_token, viewer), 403)
+            self.assertEqual(submit(admin_token, admin), 303)
+            first, = self.builder.store.list()
+            self.assertEqual(first["requested_by"], "admin")
+            self.assertEqual(self.builder.job(first["id"])["queue_position"], 1)
+            path = f"/jobs/{first['id']}"
+            status, page = self.request(path)
+            self.assertEqual(status, 200)
+            self.assertIn("대기 순서 1", page)
+            self.assertIn("요청자 <b>admin</b>", page)
+
+            with self.builder.store.lock:
+                first["status"] = "running"
+                self.builder.store.write(first)
+            self.token = viewer_token
+            self.assertEqual(self.request(path + "/cancel", {"_csrf": viewer["csrf"]})[0], 403)
+            self.token = operator_token
+            self.assertEqual(self.request(path + "/cancel", {"_csrf": operator["csrf"]})[0], 303)
+            self.builder.store.write(first)  # stale worker snapshot
+            saved = self.builder.store.read(first["id"])
+            self.assertEqual(saved["cancel_requested_by"], "operator")
+            self.assertTrue(saved["cancel_requested_at"])
+            saved["status"] = "cancelled"
+            self.builder.store.write(saved)
+            self.assertEqual(self.request(path + "/retry", {"_csrf": operator["csrf"]})[0], 303)
+            attempt = next(j for j in self.builder.store.list() if j.get("retry_of"))
+            self.assertEqual(attempt["retry_of"], first["id"])
+            self.assertEqual(attempt["requested_by"], "operator")
+            self.assertNotIn("cancel_requested_by", attempt)
+            status, page = self.request(f"/jobs/{attempt['id']}")
+            self.assertEqual(status, 200)
+            self.assertIn("요청자 <b>operator</b>", page)
+            self.assertIn(f"재시도 원본 <a href='{path}'>", page)
+            self.assertIn("취소 요청자 <b>operator</b>", self.request(path)[1])
+
+    def test_build_form_uses_effective_catalog_revision(self):
+        self.token, session = self.store.new_session("admin")
+        state = self.builder.catalog.current()
+        state["revision"] = 8
+        with patch.object(self.builder.catalog, "current", return_value=state):
+            recipe = self.builder.catalog.recipes(state=state)["kiki-installer-tui"]
+            effective = f"{recipe.version}-{int(recipe.release) + 8}"
+            status, page = self.request("/package-build")
+            self.assertEqual(status, 200)
+            self.assertIn(f"kiki-installer-tui — {effective}", page)
+            self.assertIn("name='catalog_revision' value='8'", page)
+            status, _ = self.request("/package-build", {"_csrf": session["csrf"],
+                                      "package": recipe.name, "source": "preserved", "catalog_revision": "7"})
+            self.assertEqual(status, 400)
+            self.assertFalse(self.builder.store.list())
+
+
+
 
 class HistoryTests(unittest.TestCase):
     def test_history_uses_completion_day_in_korea(self):

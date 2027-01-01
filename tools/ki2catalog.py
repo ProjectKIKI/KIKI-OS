@@ -233,6 +233,15 @@ class Catalog:
                         engine_sha256=hashlib.sha256(frozen_engine.read_bytes()).hexdigest())
         return None
 
+    def build_recipe(self, recipe, state):
+        fields = ("name", "version", "release", "summary", "license", "tier", "source", "dependencies", "build")
+        item = {field: copy.deepcopy(getattr(recipe, field)) for field in fields}
+        item["architectures"] = list(recipe.architectures)
+        item = self.apply_metadata(item, state)
+        if recipe.name in {"ki2ctl", "kiki-installer-tui", "kiki-installer-gtk"}:
+            item["release"] = str(max(int(item["release"]), int(recipe.release) + state["revision"]))
+        return item
+
     def materialize(self, source, target, state):
         """Create isolated build inputs; never edit a Git export or preserved tree in place."""
         source, target = Path(source), Path(target)
@@ -245,14 +254,7 @@ class Catalog:
             shutil.copytree(source, target, ignore=ignored, symlinks=True)
         recipes = self.recipes(source,state)
         shutil.rmtree(target / 'distro/recipes')
-        raw = []
-        for r in recipes.values():
-            item = {k: copy.deepcopy(getattr(r, k)) for k in ['name', 'version', 'release', 'summary', 'license', 'tier', 'source', 'dependencies', 'build']}
-            item['architectures'] = list(r.architectures)
-            item = self.apply_metadata(item, state)
-            if r.name in {'ki2ctl', 'kiki-installer-tui', 'kiki-installer-gtk'}:
-                item['release'] = str(max(int(item['release']), int(r.release) + state['revision']))
-            raw.append(item)
+        raw = [self.build_recipe(recipe, state) for recipe in recipes.values()]
         atomic(target / 'distro/recipes/catalog.json', {'recipes': raw})
         for name,files in state.get('recipe_payloads',{}).items():
             if name not in state.get('recipes',{}):raise ValueError('등록 패키지 본문 불일치')

@@ -551,6 +551,38 @@ def pipeline_names() -> list[str]:
     ]
 
 
+def job_trace(job):
+    """Show the recorded request lifecycle, including older jobs with missing actor data."""
+    timestamps = []
+    kst = dt.timezone(dt.timedelta(hours=9))
+    for label, field in (("등록", "created_at"), ("실행 시작", "started_at"),
+                         ("종료", "finished_at"), ("취소 요청", "cancel_requested_at")):
+        try:
+            stamp = dt.datetime.fromisoformat(job[field])
+            if stamp.tzinfo is not None:
+                timestamps.append(f"{label} {stamp.astimezone(kst):%Y-%m-%d %H:%M:%S} KST")
+        except (KeyError, TypeError, ValueError):
+            continue
+    timing = ""
+    if job.get("queue_position") is not None:
+        timing = f" · 대기 순서 {int(job['queue_position'])}"
+    elif job.get("started_at") and job.get("created_at"):
+        try:
+            wait = dt.datetime.fromisoformat(job["started_at"]) - dt.datetime.fromisoformat(job["created_at"])
+            timing = f" · 대기 {max(0, wait.total_seconds()):.1f}초"
+        except (ValueError, TypeError):
+            pass
+    body = f"<p>요청자 <b>{html_escape(job.get('requested_by') or '기록 없음')}</b>{timing}</p>"
+    if job.get("cancel_requested_at"):
+        body += f"<p>취소 요청자 <b>{html_escape(job.get('cancel_requested_by') or '기록 없음')}</b></p>"
+    if timestamps:
+        body += "<p>" + html_escape(" · ".join(timestamps)) + "</p>"
+    previous = job.get("retry_of")
+    if isinstance(previous, str) and re.fullmatch(r"\d{8}-\d{6}-\d{4}", previous):
+        body += f"<p>재시도 원본 <a href='/jobs/{previous}'>{previous}</a></p>"
+    return f"<section class='job-trace' aria-label='작업 추적'><h3>작업 추적</h3>{body}</section>"
+
+
 class JobStore:
     def __init__(self, root: Path):
         self.root = root
@@ -602,6 +634,13 @@ class JobStore:
     def write(self, job: dict[str, Any]) -> None:
         path = self.path(job["id"])
         with self.lock:
+            # A worker may hold a snapshot from before a cancellation was requested.
+            if path.exists() and not job.get("cancel_requested_at"):
+                saved = self.read(job["id"])
+                if saved.get("cancel_requested_at"):
+                    for key in ("cancel_requested", "cancel_requested_at", "cancel_requested_by"):
+                        if key in saved:
+                            job[key] = saved[key]
             tmp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
             try:
                 tmp.write_text(json.dumps(job, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -771,6 +810,9 @@ def run_job(config: CiConfig, store: JobStore, job_id: str, build_lock: threadin
                             build_engine_sha256=ki2buildops.sha(Path(engine.__file__)),
                             source={k:v for k,v in job.get('source',{}).items() if k in ['kind','commit','archive_sha256','branch']},
                             web_catalog=job.get('catalog'),recipe_digests={n:r.digest for n,r in sorted(recipes.items())})
+                for field in ("requested_by", "retry_of"):
+                    if job.get(field):
+                        inputs[field] = job[field]
                 container=Path('/run/.containerenv')
                 if container.is_file():
                     for line in container.read_text().splitlines():
@@ -814,15 +856,16 @@ def run_job(config: CiConfig, store: JobStore, job_id: str, build_lock: threadin
             for remaining in job.get("steps", []):
                 if remaining["status"] == "pending":
                     remaining["status"] = "skipped"
-            job["exit_code"] = exit_code
-            job["finished_at"] = now()
-            cancelled = cancel_event is not None and cancel_event.is_set()
-            if cancelled:
-                job.update(cancel_requested=True, exit_code=130)
-            job["status"] = "cancelled" if cancelled else ("interrupted" if interrupted else ("succeeded" if exit_code == 0 else "failed"))
-            if cancelled and step_meta is not None and step_meta['status'] in {'running','failed'}:
-                step_meta.update(status='cancelled', finished_at=now())
-            store.write(job)
+            with store.lock:
+                job["exit_code"] = exit_code
+                job["finished_at"] = now()
+                cancelled = cancel_event is not None and cancel_event.is_set()
+                if cancelled:
+                    job.update(cancel_requested=True, exit_code=130)
+                job["status"] = "cancelled" if cancelled else ("interrupted" if interrupted else ("succeeded" if exit_code == 0 else "failed"))
+                if cancelled and step_meta is not None and step_meta['status'] in {'running','failed'}:
+                    step_meta.update(status='cancelled', finished_at=now())
+                store.write(job)
 
 
 def load_ki2build_module(repo_root: Path):
@@ -1456,10 +1499,15 @@ class BuildServer:
                 self.lease.close()
 
     def _submit(self, pipeline: str, *, package: str | None = None, retry_of: str | None = None,
-                source: str = "preserved", commit: str = "", catalog_state=None, catalog_engine=None) -> dict[str, Any]:
+                source: str = "preserved", commit: str = "", catalog_state=None, catalog_engine=None,
+                actor=None, catalog_revision=None) -> dict[str, Any]:
         with self.store.lock:
             if (self.config.artifact_root/'maintenance.json').exists():raise CiError('스토리지 유지보수 중입니다. 완료 후 다시 요청하세요.')
-            if package and pipeline != "candidate" and catalog_state is None:catalog_state=self.catalog.current()
+            if package and pipeline != "candidate" and catalog_state is None:
+                catalog_state = self.catalog.current()
+            if catalog_revision is not None and (
+                    catalog_state is None or str(catalog_state["revision"]) != catalog_revision):
+                raise CiError("웹 카탈로그가 변경되었습니다. 빌드 화면을 새로고침해 버전을 확인하세요.")
             try:
                 preflight=ki2storage.preflight(ki2storage.build_request(self.config,pipeline,package))
             except (OSError,ValueError) as exc:
@@ -1480,6 +1528,8 @@ class BuildServer:
                 except GitError as exc:
                     raise CiError(str(exc)) from exc
             job = self.store.create(pipeline, package=package)
+            if actor:
+                job["requested_by"] = actor
             job["preflight"]=preflight
             if package and pipeline != "candidate":
                 frozen = self.catalog.freeze(self.store.jobs_dir / job['id'], catalog_state, catalog_engine)
@@ -1524,26 +1574,32 @@ class BuildServer:
         job["queue_position"] = ids.index(job_id) + 1 if job_id in ids else None
         return job
 
-    def cancel(self, job_id: str) -> dict[str, Any]:
+    def cancel(self, job_id: str, *, actor=None) -> dict[str, Any]:
         with self.store.lock:
             job = self.store.read(job_id)
-            if job['status'] == 'running':
-                self.cancel_events.setdefault(job_id, threading.Event()).set()
-                job.update(cancel_requested=True, cancel_requested_at=now())
-                self.store.write(job)
-                return job
-            if job["status"] != "pending":
+            if job["status"] not in {"pending", "running"}:
                 raise CiError("대기·실행 중인 빌드만 취소할 수 있습니다.")
-            job.update(status="cancelled", finished_at=now(), exit_code=None)
+            if job.get("cancel_requested_at"):
+                return job
+            job.update(cancel_requested=True, cancel_requested_at=now())
+            if actor:
+                job["cancel_requested_by"] = actor
+            running = job["status"] == "running"
+            if not running:
+                job.update(status="cancelled", finished_at=now(), exit_code=None)
             self.store.write(job)
+            if running:
+                self.cancel_events.setdefault(job_id, threading.Event()).set()
             return job
 
-    def retry(self, job_id: str) -> dict[str, Any]:
+    def retry(self, job_id: str, *, actor=None) -> dict[str, Any]:
         with self.store.lock:
             job = self.store.read(job_id)
             if job["status"] not in TERMINAL_STATUSES:
                 raise CiError("wait until the job finishes before retrying")
-            if job.get('update_plan'):return self.submit_update(job['update_plan']['id'],job['update_plan']['sha256'])
+            if job.get("update_plan"):
+                return self.submit_update(job["update_plan"]["id"], job["update_plan"]["sha256"],
+                                          actor=actor, retry_of=job_id)
             if job.get('catalog'):
                 import hashlib
                 for filename, key in [('catalog.json', 'sha256'), ('build-engine.py', 'engine_sha256')]:
@@ -1554,18 +1610,18 @@ class BuildServer:
                     validate_package(self.config, job["package"])
             elif job["pipeline"] not in pipeline_names():
                 raise CiError("pipeline is no longer available")
-            return self._submit(job["pipeline"], package=job.get("package"), retry_of=job_id,
+            return self._submit(job["pipeline"], package=job.get("package"), retry_of=job_id, actor=actor,
                                 source=job.get("source", {}).get("kind", "preserved"),
                                 commit=job.get("source", {}).get("commit", ""),
                                 catalog_state=json.loads((self.store.jobs_dir / job_id / 'catalog.json').read_text(encoding='utf-8')) if job.get('catalog') else None,
                                 catalog_engine=self.store.jobs_dir / job_id / 'build-engine.py' if job.get('catalog') else None)
 
-    def submit(self, pipeline: str, *, source="preserved", commit="") -> dict[str, Any]:
+    def submit(self, pipeline: str, *, source="preserved", commit="", actor=None) -> dict[str, Any]:
         if pipeline not in pipeline_names():
             raise CiError(f"unknown pipeline {pipeline!r}")
-        return self._submit(pipeline, source=source, commit=commit)
+        return self._submit(pipeline, source=source, commit=commit, actor=actor)
 
-    def submit_update(self, plan_id, expected):
+    def submit_update(self, plan_id, expected, *, actor=None, retry_of=None):
         if (self.config.artifact_root/'maintenance.json').exists():raise CiError('스토리지 유지보수 중입니다. 완료 후 다시 요청하세요.')
         from ki2updatebuild import read_plan
         if not re.fullmatch('[a-f0-9]{32}',plan_id) or not re.fullmatch('[a-f0-9]{64}',expected):raise CiError('invalid update plan')
@@ -1577,11 +1633,15 @@ class BuildServer:
                 if existing.get('update_plan',{}).get('id')==plan_id and existing['status'] in {'pending','running'}:return existing
             preflight=ki2storage.preflight(ki2storage.build_request(self.config,'update'))
             job=self.store.create('update')
+            if actor:
+                job["requested_by"] = actor
+            if retry_of:
+                job["retry_of"] = retry_of
             job['preflight']=preflight
             job.update(update_plan={'id':plan['id'],'sha256':expected},source={'kind':'pinned-update','base':plan['base']})
             self.store.write(job);self.queue.put(job['id']);self._start_worker();return job
 
-    def submit_package(self, name: str, *, source=None, commit="") -> dict[str, Any]:
+    def submit_package(self, name: str, *, source=None, commit="", actor=None, catalog_revision=None) -> dict[str, Any]:
         source = source or ("git-latest" if self.git else "preserved")
         if source == "git-latest":
             if not self.git:
@@ -1591,7 +1651,8 @@ class BuildServer:
             validate_package(self.git_catalog(commit), name, engine_root=self.config.repo_root)
         elif source != "git":
             validate_package(self.config, name)
-        return self._submit("package", package=name, source=source, commit=commit)
+        return self._submit("package", package=name, source=source, commit=commit,
+                            actor=actor, catalog_revision=catalog_revision)
 
     def git_catalog(self, commit):
         if not self.git:
@@ -1882,6 +1943,10 @@ def make_handler(server: BuildServer):
             body = self.rfile.read(length).decode("utf-8")
             data = urllib.parse.parse_qs(body)
             pipeline = data.get("pipeline", [""])[0]
+            actor = self.headers.get("X-KIKI-Actor", "")
+            if (self.headers.get("X-KIKI-Role") not in {"admin", "operator"}
+                    or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", actor)):
+                actor = None
             try:
                 if self.path=='/operations/storage':
                     if self.headers.get('X-KIKI-Role')!='admin' or not self.headers.get('X-KIKI-Actor') or not origin:
@@ -1954,11 +2019,12 @@ def make_handler(server: BuildServer):
                     commit = data.get('commit', [''])[0]
                     if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._+-]{0,95}', package) or not re.fullmatch('[a-f0-9]{40}', commit):
                         raise CiError('패키지 이름과 고정 Git 커밋이 필요합니다.')
-                    job = server._submit('candidate', package=package, source='git', commit=commit)
+                    job = server._submit('candidate', package=package, source='git', commit=commit, actor=actor)
                 elif self.path=='/package-update-build':
-                    job=server.submit_update(data.get('plan',[''])[0],data.get('sha256',[''])[0])
+                    job=server.submit_update(data.get('plan',[''])[0],data.get('sha256',[''])[0],actor=actor)
                 elif action:
-                    job = server.retry(action[1]) if action[2] == "retry" else server.cancel(action[1])
+                    job = (server.retry(action[1], actor=actor) if action[2] == "retry"
+                           else server.cancel(action[1], actor=actor))
                 else:
                     package_request = self.path in {"/package-build", "/kernel-build"}
                     source = data.get("source", ["git-latest" if package_request and server.git else "preserved"])[0]
@@ -1966,8 +2032,9 @@ def make_handler(server: BuildServer):
                     if self.path == "/kernel-build" and source not in {"git", "git-latest"}:
                         raise CiError("커널 빌드는 Git 소스를 사용해야 합니다.")
                     package = "linux" if self.path == "/kernel-build" else data.get("package", [""])[0]
-                    job = (server.submit_package(package, source=source, commit=commit)
-                           if package_request else server.submit(pipeline, source=source, commit=commit))
+                    job = (server.submit_package(package, source=source, commit=commit, actor=actor,
+                                                 catalog_revision=data.get("catalog_revision", [None])[0])
+                           if package_request else server.submit(pipeline, source=source, commit=commit, actor=actor))
             except KeyError:
                 self.send_error(HTTPStatus.NOT_FOUND, "job not found")
                 return
@@ -2141,12 +2208,21 @@ def make_handler(server: BuildServer):
                     return render_page(title, "<div class='panel'><p>먼저 Git 소스 동기화를 실행하세요.</p><a href='/git'>Git 소스 동기화</a></div>", active=route)
             config = server.git_catalog(commit) if source in {"git", "git-latest"} else server.config
             try:
-                recipes = server.catalog.recipes(config.repo_root)
+                catalog_state = server.catalog.current()
+                recipes = server.catalog.recipes(config.repo_root, catalog_state)
             except (ValueError, OSError, RuntimeError) as exc:
                 raise CiError("패키지 명세를 읽지 못했습니다. 소스와 명세 형식을 확인하세요.") from exc
+            catalog_revision = catalog_state["revision"]
+
+            def version_label(recipe):
+                if not catalog_revision:
+                    return f"{recipe.version}-{recipe.release}"
+                effective = server.catalog.build_recipe(recipe, catalog_state)
+                return f"{effective['version']}-{effective['release']}"
+
             options = "".join(
                 f"<option data-runtime='{html_escape(', '.join(recipe.dependencies.get('runtime', [])))}' "
-                f"data-build='{html_escape(', '.join(recipe.dependencies.get('build', [])))}' value='{html_escape(recipe.name)}'{' selected' if recipe.name==selected else ''}{' disabled' if recipe.build.get('system')=='recorded-native' else ''}>{html_escape(recipe.name)} — {html_escape(recipe.version)}-{html_escape(recipe.release)}{' · 별도 native SDK' if recipe.build.get('system')=='recorded-native' else ''}</option>"
+                f"data-build='{html_escape(', '.join(recipe.dependencies.get('build', [])))}' value='{html_escape(recipe.name)}'{' selected' if recipe.name==selected else ''}{' disabled' if recipe.build.get('system')=='recorded-native' else ''}>{html_escape(recipe.name)} — {html_escape(version_label(recipe))}{' · 별도 native SDK' if recipe.build.get('system')=='recorded-native' else ''}</option>"
                 for recipe in sorted(recipes.values(), key=lambda item: item.name)
                 if recipe.supports_arch(server.config.arch) and (not kernel or recipe.name == "linux")
             )
@@ -2156,7 +2232,7 @@ def make_handler(server: BuildServer):
                 recipe = recipes.get("linux")
                 if not recipe or recipe.build.get("system") != "kernel":
                     raise CiError("선택한 커밋에 지원하는 Linux 커널 명세가 없습니다.")
-                kernel_info = ("<h2>Linux " + html_escape(recipe.version) + "-" + html_escape(recipe.release) + "</h2>"
+                kernel_info = ("<h2>Linux " + html_escape(version_label(recipe)) + "</h2>"
                                + "<p>공식 소스: <code>" + html_escape(recipe.source.get("url", "")) + "</code></p>"
                                + "<p>소스 SHA-256: <code>" + html_escape(recipe.source.get("sha256", "미지정")) + "</code></p>"
                                + "<p>Git의 커널 설정: <code>" + html_escape(", ".join(recipe.build.get("config_fragments", []))) + "</code></p>")
@@ -2166,7 +2242,9 @@ def make_handler(server: BuildServer):
                 + kernel_info
                 + (source_summary(server.git.record(commit)) if source in {"git", "git-latest"} else "<p>빌드 소스: 기존 후보 작업본 · <a href='/git'>Git 소스 선택</a></p>")
                 + ("<p><strong>Git 최신 빌드:</strong> 위 목록은 마지막 확인한 커밋 기준입니다. 실행 직전에 HTTPS로 최신 커밋을 가져와 고정하며, 연결 실패 시 이전 소스로 대체하지 않습니다.</p>" if source == "git-latest" else "")
+                + f"<p>웹 카탈로그 r{catalog_revision} 기준 패키지 버전</p>"
                 + f"<form method='post' action='{route}'>"
+                + f"<input type='hidden' name='catalog_revision' value='{catalog_revision}'>"
                 + (f"<input type='hidden' name='source' value='{source}'><input type='hidden' name='commit' value='{html_escape(commit)}'>" if source in {"git", "git-latest"} else "")
                 + "<label for='package'>Package</label> "
                 + f"<select id='package' name='package' required>{options}</select> "
@@ -2309,6 +2387,7 @@ def make_handler(server: BuildServer):
                 + f"<div class='panel' data-job-id='{job_id}' data-initial-status='{status}' data-log-offset='{chunk['offset']}'><h2>{html.escape(job.get('package') or job['pipeline'])}</h2>"
                 + f"<p><code>{job_id}</code> · <b id='job-status' class='status {status}'>{status}</b></p>"
                 + source_summary(job.get("source"))
+                + job_trace(job)
                 + ki2storage.job_report(job)
                 + (f"<p><a href='/jobs/{job_id}/inputs'>고정된 빌드 입력 명세 JSON</a></p>" if job.get('input_manifest_sha256') else '')
                 + f"<p><a href='/assistant?job={html_escape(job['id'])}'>Local LLM으로 로그 분석</a></p>"
