@@ -655,7 +655,10 @@ def make_handler(lib):
                     import ki2validation
                     if p.path.startswith('/api/'):
                         self.reply(200,json.dumps(ki2validation.inventory(lib),ensure_ascii=False).encode(),'application/json')
-                    else:self.reply(200,ki2validation.page(lib,render))
+                    else:
+                        # Keep an explicitly empty query from being treated as unfiltered.
+                        index = ki2validation.index_filter(urllib.parse.parse_qs(p.query, keep_blank_values=True))
+                        self.reply(200,ki2validation.page(lib,render,index=index))
                     return
                 if p.path=='/updates':self.reply(200,update_views.index(lib.updates,render,query));return
                 if p.path=='/updates/new':self.reply(200,update_views.new(lib.updates,render,query));return

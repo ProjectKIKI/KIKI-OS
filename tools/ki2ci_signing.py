@@ -284,13 +284,22 @@ def review_html(value, row):
                       f'<small> · {html.escape(", ".join(change.get("changed_fields", [])))}</small></th>'
                       f'<td>{version(change["before"])}</td><td>{version(change["after"])}</td></tr>'
                       for change in value['changes'])
+    index_sha = value["artifacts"][stable.INDEX]
+    evidence = (f'<p><a href="/releases/validation?index={html.escape(index_sha, quote=True)}">'
+                '이 인덱스의 검증 결과 보기</a></p>')
+    rollback = ('<details><summary>이전 공개본 복구 검토</summary>'
+                '<p>보관한 이전 공개본의 인덱스와 메타데이터를 확인하고 정식 후보로 준비하세요. '
+                '현재 운영 기준으로 새 서명 요청을 만들어 누적 변경을 검토하고 두 서명, 승인, 공개, 외부 검증을 진행합니다.</p>'
+                '<p>이 요청의 서명과 승인 이력은 기록으로 남습니다.</p></details>'
+                if row["published_by"] else '')
     return (f'<ol class="sr-steps">{history}</ol>'
             f'<p class="sr-baseline" data-base="{value["baseline"]["index_sha256"]}" '
             f'data-meta="{value["baseline"]["metadata_sha256"]}">운영 기준 <code>{value["baseline"]["index_sha256"]}</code></p>'
             f'<p>운영 메타데이터 <code>{value["baseline"]["metadata_sha256"]}</code></p>'
             '<p class="sr-drift" role="alert" hidden></p>'
-            f'<p>후보 <code>{value["artifacts"][stable.INDEX]}</code></p>'
-            f'<h3>운영 대비 누적 변경 {len(value["changes"])}개</h3>'
+            f'<p>후보 <code>{html.escape(index_sha)}</code></p>'
+            + evidence + rollback
+            + f'<h3>운영 대비 누적 변경 {len(value["changes"])}개</h3>'
             '<div class="sr-results"><table><thead><tr><th>패키지</th><th>운영 기준</th>'
             f'<th>공개 후보</th></tr></thead><tbody>{changes}</tbody></table></div>')
 

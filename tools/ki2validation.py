@@ -1,5 +1,6 @@
 """현재 후보와 서명된 검증 증적을 다시 대조하는 읽기 전용 통합 화면."""
 import json
+import re
 from html import escape
 from ki2buildops import sha
 import ki2pipeline
@@ -104,6 +105,8 @@ def inventory(lib):
         if state=='passed' and not verified:state='증거 재검증 필요'
         rows.append(dict(kind='ISO',routes=ki2pipeline.route_status(checks),status=job['status'],id=job['id'],snapshot=result.get('snapshot',job.get('values',{}).get('snapshot','')),
                          iso_sha256=result.get('sha256','미기록'),index_sha256=index_digest,
+                         report_sha256=result.get('openstack_install_report_sha256') if verified else None,
+                         profile=job.get('values',{}).get('profile',''),
                          manifest_sha256=result.get('snapshot_manifest_sha256','미기록'),
                          gates=dict(build='생성 완료' if job['status']=='succeeded' else job['status'],
                                     vm='OpenStack · '+('설치 및 첫 부팅 통과' if verified else str(state)),
@@ -116,22 +119,50 @@ def inventory(lib):
     return dict(schema='kiki-validation-overview-v1',rows=rows,pipelines=ki2pipeline.overview(lib,jobs),automatic_promotion=False)
 
 
-def page(lib,render):
+def index_filter(query):
+    if 'index' not in query:
+        return None
+    values = query['index']
+    if len(values) != 1 or not re.fullmatch('[a-f0-9]{64}', values[0]):
+        raise ValueError('검증 기준 SHA-256은 소문자 16진수 64자리여야 합니다.')
+    return values[0]
+
+
+def page(lib,render,*,index=None):
     data=inventory(lib)
     body='<div class="panel"><h2>릴리즈 검증 결과 통합</h2><p>후보·계획 해시와 현재 서명 증적을 다시 대조합니다. 미검증·누락·변경된 결과를 통과로 표시하지 않습니다. 이 화면은 자동 승격하지 않습니다.</p><p>업데이트 VM 검증과 ISO 새 설치 검증은 별개입니다. GUI 항목은 기존 검증 계약의 로그인 화면 검사이며, 로그인한 사용자 세션 인증은 아닙니다.</p></div>'
-    body+=ki2pipeline.panel(lib,data)
-    for row in data['rows']:
+    rows = data['rows']
+    if index is None:
+        body += ki2pipeline.panel(lib, data)
+    else:
+        rows = [row for row in rows if row.get('index_sha256') == index]
+        body += ('<section class="panel"><h3>후보 인덱스 기준 검증 증거</h3>'
+                 f'<p><code>{escape(index)}</code></p>'
+                 f'<p>인덱스가 일치하고 증거를 다시 확인한 기록 {len(rows)}건</p>'
+                 '<p>이 조회는 승인이나 공개 상태를 변경하지 않습니다.</p>'
+                 '<a href="/releases/validation">전체 검증 이력</a></section>')
+        if not rows:
+            body += '<p role="status">이 후보 인덱스와 일치하는 검증 증거가 없습니다.</p>'
+    for row in rows:
         e=lambda value:escape(str(value),quote=True)
         body+='<section class="panel"><h3>'+e(row['kind'])+' · <a href="'+e(row['href'])+'">'+e(row['id'])+'</a></h3>'
-        body+='<p>스냅샷 '+e(row['snapshot'])+'</p><dl>'
-        for key,label in [('plan_sha256','빌드 계획 SHA'),('manifest_sha256','후보 명세 SHA'),('iso_sha256','ISO SHA')]:
-            if key in row:body+='<dt>'+label+'</dt><dd><code>'+e(row[key])+'</code></dd>'
-        body+='</dl><table><tr><th>검사</th><th>현재 결과</th></tr>'
+        body+='<p>스냅샷 '+e(row['snapshot'])+'</p>'
+        if row.get('profile'):
+            body+='<p>설치 프로필 '+e(row['profile'])+'</p>'
+        body+='<dl>'
+        for key,label in [('plan_sha256','빌드 계획 SHA'),('manifest_sha256','후보 명세 SHA'),
+                          ('iso_sha256','ISO SHA'),('index_sha256','검증 인덱스 SHA'),
+                          ('report_sha256','OpenStack 보고서 SHA')]:
+            if row.get(key):body+='<dt>'+label+'</dt><dd><code>'+e(row[key])+'</code></dd>'
+        body+='</dl>'
+        if row.get('report_sha256'):
+            body+='<p><a href="'+e(row['href'])+'/cloud-report">OpenStack 상태 JSON</a></p>'
+        body+='<table><tr><th>검사</th><th>현재 결과</th></tr>'
         labels=dict(build='패키지·ISO 생성',signature='증적 서명·후보 일치',vm='VM 적용',reboot='재부팅',gui='GUI 로그인 화면',scap='OpenSCAP 설정 검사',update='온라인 업데이트',cleanup='자원 정리')
         body+=''.join('<tr><td>'+labels.get(key,key)+'</td><td>'+e(value)+'</td></tr>' for key,value in row['gates'].items())+'</table>'
         if row['error']:body+='<p role="alert">'+e(row['error'])+'</p>'
         body+='<p>'+('표시한 필수 검사 통과 · 승격은 기존 승인 절차에서 수행' if row['all_checks_verified'] else '검증 미완료 · 상세 기록 확인 필요')+'</p></section>'
-    if not data['rows'] and not data['pipelines']:body+='<p>등록된 후보와 ISO가 없습니다.</p>'
+    if index is None and not rows and not data['pipelines']:body+='<p>등록된 후보와 ISO가 없습니다.</p>'
     return render('릴리즈 검증 결과',body)
 
 
