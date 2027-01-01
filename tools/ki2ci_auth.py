@@ -435,13 +435,19 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
                 token, session = store.new_session()
                 new_cookie = self.cookie(token, form=True)
             next_path = safe_next(parse_qs(urlsplit(self.path).query).get('next', ['/'])[0])
-            content = '<div class="eyebrow">KIKI 빌드 관리</div>'
-            content += '<h1>관리자 계정 등록</h1><p>서버에서 일회용 설정 코드를 확인하고 첫 관리자 계정을 등록하세요.</p>' if setup else '<h1>빌드 콘솔 로그인</h1><p>패키지와 OS 빌드 상태를 확인하고 작업을 관리합니다.</p>'
+            sso_enabled = not setup and oidc and oidc.links.generation() is not None
+            content = ('<h1>관리자 계정 등록</h1><p>서버에서 일회용 설정 코드를 확인하고 첫 관리자 계정을 등록하세요.</p>'
+                       if setup else '<h1>빌드 콘솔 로그인</h1>')
+            if sso_enabled:
+                content += ('<p class="tl-sso-description">조직 계정으로 빌드 콘솔에 로그인하세요.</p>'
+                            '<a class="tl-sso-button" href="/sso/login"><span aria-hidden="true">↗</span>'
+                            'SSO로 로그인</a><h2 class="tl-login-divider" id="local-login-heading">빌드 콘솔 계정</h2>')
             if error:
                 content += f'<p class="error" role="alert">{html.escape(error)}</p>'
             if not setup and parse_qs(urlsplit(self.path).query).get('password_changed') == ['1']:
                 content += '<p role="status">비밀번호가 변경됐습니다. 새 비밀번호로 로그인하세요.</p>'
-            content += f'<form method="post" action="/{"setup" if setup else "login"}">'+hidden(session['csrf'], next_path)
+            form_label = ' class="tl-local-login" aria-labelledby="local-login-heading"' if sso_enabled else ''
+            content += f'<form method="post" action="/{"setup" if setup else "login"}"{form_label}>'+hidden(session['csrf'], next_path)
             if setup:
                 content += '<label for="code">일회용 설정 코드</label><input id="code" name="code" type="password" required autocomplete="off" maxlength="128">'
             content += '<label for="username">아이디</label><input id="username" name="username" autocomplete="username" required maxlength="64" placeholder="등록한 아이디">'
@@ -449,9 +455,7 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
             if setup:
                 content += '<small>15자 이상. 긴 문장 형태의 비밀번호를 사용할 수 있습니다.</small><label for="confirm">비밀번호 확인</label><input id="confirm" name="confirm" type="password" autocomplete="new-password" required minlength="15" maxlength="1024">'
             content += '<button type="submit">'+('관리자 계정 등록' if setup else '로그인')+'</button></form>'
-            if not setup and oidc and oidc.links.generation() is not None:
-                content += '<a href="/sso/login">SSO 로그인</a>'
-            content += '<p>설정 코드는 SSH로 접속한 서버의 <code>auth/state/setup-code</code> 파일에 있습니다. 등록 후 자동으로 폐기됩니다.</p>' if setup else '<p>세션은 30분 동안 활동이 없으면 만료됩니다.</p>'
+            content += '<p>설정 코드는 SSH로 접속한 서버의 <code>auth/state/setup-code</code> 파일에 있습니다. 등록 후 자동으로 폐기됩니다.</p>' if setup else '<p class="tl-session-note">세션은 30분 동안 활동이 없으면 만료됩니다.</p>'
             self.reply(status, page('관리자 계정 등록' if setup else '로그인', content), extra=[('Set-Cookie', new_cookie)] if new_cookie else [])
 
         def health(self):

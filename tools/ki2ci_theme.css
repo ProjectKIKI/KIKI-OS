@@ -257,3 +257,23 @@ body.tl-app .storage-action{display:inline-flex;align-items:center;gap:10px;flex
 body.tl-app .storage-action label{display:flex;align-items:center;gap:5px;margin:0}
 body.tl-app .storage-action input[type=checkbox]{width:17px;height:17px}
 body.tl-app #storage-release{margin:12px 0;padding:1px 14px;border-left:3px solid #255edb;background:#eff5ff}
+body.tl-app .tl-topbar-brand{display:none}
+@media(max-width:800px){
+  body.tl-app .tl-topbar-brand{display:flex;flex:none;align-items:center}
+  body.tl-app .tl-topbar-brand .tl-symbol{width:32px;height:32px}
+}
+body.tl-public .tl-login-panel h1{margin:0}
+body.tl-public .tl-login-panel .tl-sso-description{margin:8px 0 16px;color:#475467}
+body.tl-public .tl-sso-button{display:flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:10px 14px;border:1px solid transparent;border-radius:8px;background:#254dcc;color:#fff;font-size:14px;font-weight:700;text-decoration:none}
+body.tl-public .tl-sso-button:hover{background:#193aa8;color:#fff;text-decoration:none}
+body.tl-public .tl-login-panel :is(a,button,input):focus-visible{outline:3px solid #254dcc;outline-offset:3px}
+body.tl-public .tl-login-divider{display:flex;align-items:center;gap:12px;margin:22px 0 12px;color:#475467;font-size:13px;font-weight:650}
+body.tl-public .tl-login-divider::before,body.tl-public .tl-login-divider::after{content:"";flex:1;border-top:1px solid var(--tl-border)}
+body.tl-public .tl-local-login label{margin-top:14px}
+body.tl-public .tl-local-login button{margin-top:18px;background:#fff;border:1px solid #8c9fc0;color:#18346a}
+body.tl-public .tl-local-login button:hover{background:#eef4ff}
+body.tl-public .tl-login-panel .tl-session-note{margin:18px 0 0;color:#475467}
+@media(max-width:480px){
+  body.tl-public .tl-login{margin:18px auto}
+  body.tl-public .tl-login-panel{padding:22px 20px}
+}

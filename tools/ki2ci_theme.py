@@ -115,6 +115,7 @@ def current_nav(route):
 
 def chrome(session, route, title):
     selected = current_nav(route)
+    mobile_brand = '<span class="tl-topbar-brand" aria-hidden="true">'+brand()+'</span>' if route == '/' else ''
     items = []
     for group, entries in NAV:
         links = []
@@ -132,7 +133,7 @@ def chrome(session, route, title):
             '<nav class="tl-navigation" aria-label="빌드 콘솔 메뉴">'+''.join(items)
             +'<p role="status" hidden>일치하는 메뉴가 없습니다.</p></nav></aside>'
             '<header class="tl-topbar"><button type="button" class="tl-menu-toggle" aria-label="메뉴 열기" aria-expanded="false" aria-controls="build-navigation">'+icon('menu')+'</button>'
-            '<div class="tl-breadcrumb"><span>빌드 콘솔</span><span aria-hidden="true">/</span><strong>'+escape(title)+'</strong></div>'
+            '<div class="tl-breadcrumb"><span>빌드 콘솔</span><span aria-hidden="true">/</span>'+mobile_brand+'<strong>'+escape(title)+'</strong></div>'
             '<div class="tl-account"><a href="/account">'+escape(ROLES[session['role']])+' · '+escape(session['name'])+'</a>'
             '<form method="post" action="/logout"><input type="hidden" name="_csrf" value="'+escape(session['csrf'], quote=True)+'"><button class="tl-secondary">로그아웃</button></form></div></header>')
 
