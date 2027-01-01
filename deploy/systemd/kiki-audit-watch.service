@@ -1,0 +1,8 @@
+[Unit]
+Description=KIKI release security status notification
+[Service]
+Type=oneshot
+NoNewPrivileges=yes
+UMask=0077
+TimeoutStartSec=55
+ExecStart=/usr/bin/python3 -B -E -s %h/.local/lib/kiki-audit/ki2audit_mail.py

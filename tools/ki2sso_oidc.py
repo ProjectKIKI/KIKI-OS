@@ -12,6 +12,35 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 
+class ProviderUnavailable(Exception):
+    """Safe diagnostic label only. Never expose the code, state or token."""
+
+
+def provider_call(stage, call, *, retry_get=False):
+    import requests
+    for attempt in range(2):
+        try:
+            return call()
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            # Authorization codes are single use. Never repeat a token POST.
+            if retry_get and not attempt and not isinstance(exc, requests.exceptions.SSLError):
+                continue
+            raise ProviderUnavailable(stage) from None
+        except requests.HTTPError as exc:
+            if exc.response is not None and exc.response.status_code >= 500:
+                raise ProviderUnavailable(stage) from None
+            raise
+
+
+def provider_get(stage, url):
+    import requests
+    def fetch():
+        response = requests.get(url, timeout=(3, 6))
+        response.raise_for_status()
+        return response.json()
+    return provider_call(stage, fetch, retry_get=True)
+
+
 class OIDC:
     def __init__(self, *, service, links, issuer, origin, client_id, client_secret, required_acr):
         self.service, self.links = service, links
@@ -128,13 +157,9 @@ class OIDC:
 
 
     def discover(self):
-        import requests
-
         if self.metadata is not None:
             return self.metadata
-        response = requests.get(self.issuer.rstrip('/')+'/.well-known/openid-configuration', timeout=5)
-        response.raise_for_status()
-        metadata = response.json()
+        metadata = provider_get('discovery', self.issuer.rstrip('/')+'/.well-known/openid-configuration')
         if metadata['issuer'] != self.issuer:
             raise ValueError('Unexpected provider issuer')
         for key in ('authorization_endpoint', 'token_endpoint', 'jwks_uri'):
@@ -151,6 +176,12 @@ class OIDC:
         return OAuth2Session(self.client_id, self.client_secret, scope='openid',
                              redirect_uri=self.origin+'/sso/callback', code_challenge_method='S256', **kwargs)
 
+    def flow_cookie(self, state, browser='', age=0):
+        # Concurrent tabs must not overwrite each other's browser binding.
+        name = 'kiki_oidc_flow_' + self.digest(state)
+        secure = '; Secure' if self.origin.startswith('https:') else ''
+        return f'{name}={browser}; Path=/sso/callback; HttpOnly; SameSite=Lax; Max-Age={age}{secure}'
+
     def start(self):
         generation = self.links.generation()
         if generation is None:
@@ -166,33 +197,33 @@ class OIDC:
         with self.client() as client:
             url, _ = client.create_authorization_url(metadata['authorization_endpoint'],
                 state=state, nonce=nonce, code_verifier=verifier, acr_values=self.required_acr)
-        secure = '; Secure' if self.origin.startswith('https:') else ''
-        return url, f'kiki_oidc_flow={browser}; Path=/sso/callback; HttpOnly; SameSite=Lax; Max-Age=300{secure}'
+        return url, self.flow_cookie(state, browser, 300)
 
     def finish(self, path, cookies, store, *, prepare_session=None):
-        import requests
         from authlib.jose import JsonWebToken
         from authlib.oidc.core import CodeIDToken
 
+        query = parse_qs(urlsplit(path).query, keep_blank_values=True)
+        states = query.get('state', [])
+        if len(states) != 1 or not states[0] or query.get('code') == ['']:
+            raise PermissionError('Invalid SSO transaction')
         jar = SimpleCookie(cookies)
-        browser = jar.get('kiki_oidc_flow')
+        browser = jar.get('kiki_oidc_flow_' + self.digest(states[0]))
         with self.lock:
             flow = self.flows.pop(browser.value, None) if browser else None
         if not flow:
             raise PermissionError('Missing SSO transaction')
         expiry, state, nonce, verifier, generation = flow
-        query = parse_qs(urlsplit(path).query)
         if (time.monotonic() >= expiry or self.links.generation() != generation
                 or query.get('state') != [state] or len(query.get('code', [])) != 1
                 or query.get('iss', [self.issuer]) != [self.issuer]):
             raise PermissionError('Invalid SSO transaction')
         metadata = self.discover()
         with self.client(state=state) as client:
-            token = client.fetch_token(metadata['token_endpoint'],
-                                       code=query['code'][0], code_verifier=verifier, timeout=5)
-        keys = requests.get(metadata['jwks_uri'], timeout=5)
-        keys.raise_for_status()
-        claims = JsonWebToken(['RS256']).decode(token['id_token'], keys.json(), claims_cls=CodeIDToken,
+            token = provider_call('token', lambda: client.fetch_token(
+                metadata['token_endpoint'], code=query['code'][0], code_verifier=verifier, timeout=(3, 12)))
+        keys = provider_get('jwks', metadata['jwks_uri'])
+        claims = JsonWebToken(['RS256']).decode(token['id_token'], keys, claims_cls=CodeIDToken,
             claims_options={'iss': {'essential': True, 'value': self.issuer},
                             'aud': {'essential': True, 'value': self.client_id}},
             claims_params={'nonce': nonce, 'client_id': self.client_id, 'access_token': token.get('access_token')})

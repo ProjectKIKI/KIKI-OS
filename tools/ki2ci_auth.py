@@ -32,6 +32,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ki2users import AccountError, ROLES, UserAccounts
 
 COOKIE = 'kiki_build_session'
+# A late login form response must never replace the authenticated cookie.
+FORM_COOKIE = 'kiki_build_form'
 ITERATIONS = 600_000
 IDLE = 30 * 60
 LIFETIME = 8 * 60 * 60
@@ -43,6 +45,24 @@ HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
        "img-src 'self' data:; object-src 'none'; base-uri 'none'; "
        "frame-ancestors 'none'; form-action 'self'; connect-src 'self'")
+
+
+ACCESS_ROUTES = frozenset({
+    '/', '/healthz', '/login', '/sso/login', '/sso/callback', '/logout',
+    '/api/releases/summary', '/api/artifacts', '/api/jobs', '/build-theme.js',
+    '/build-theme.css', '/build-brand/icon.png', '/build-brand/wordmark.png',
+    '/auth/session.js', '/jobs', '/package-build', '/kernel-build', '/releases',
+    '/updates', '/operations', '/versions', '/iso-build', '/artifacts',
+})
+_ACCESS_LOCK = threading.Lock()
+
+
+def access_record(entry):
+    # One bounded write per request, including its newline, even with -u.
+    line = json.dumps(entry, separators=(',', ':'), ensure_ascii=True) + '\n'
+    with _ACCESS_LOCK:
+        sys.stdout.write(line)
+        sys.stdout.flush()
 
 
 def digest(value):
@@ -280,9 +300,50 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
             super().setup()
             self.connection.settimeout(15)
 
+        def handle_one_request(self):
+            self.request_id = secrets.token_hex(16)
+            self.access_status = None
+            self.failure = None
+            self.static_asset = False
+            self.path = ''
+            self.command = None
+            self.started_ns = time.monotonic_ns()
+            self.upstream_ms = None
+            try:
+                super().handle_one_request()
+            except (BrokenPipeError, ConnectionResetError):
+                self.failure = 'disconnect'
+                self.close_connection = True
+            except Exception:
+                self.failure = 'internal'
+                raise
+            finally:
+                if self.access_status is not None or self.command or self.failure:
+                    route = self.path.partition('?')[0]
+                    # Limit cardinality and never log query, IDs, raw request or identity.
+                    if route not in ACCESS_ROUTES:
+                        route = '/other'
+                    entry = dict(event='http', component='auth', request_id=self.request_id,
+                                 method=self.command if self.command in {'GET','POST','HEAD','OPTIONS'} else 'OTHER',
+                                 route=route, status=self.access_status or 0, end_ms=time.time_ns()//1000000,
+                                 elapsed_ms=round((time.monotonic_ns()-self.started_ns)/1e6, 2))
+                    if self.upstream_ms is not None:
+                        entry['upstream_ms'] = self.upstream_ms
+                    if self.failure:
+                        entry['error'] = self.failure
+                    access_record(entry)
+
+        def log_request(self, code='-', size='-'):
+            self.access_status = int(code) if isinstance(code, int) else 0
+
         def log_message(self, fmt, *args):
-            # Deliberately omit query strings, bodies, headers and credentials.
-            print(self.command, urlsplit(self.path).path[:160], args[1] if len(args)>1 else '', flush=True)
+            # BaseHTTPRequestHandler diagnostics can contain raw headers or URLs.
+            if not self.failure:
+                self.failure = 'http_error'
+
+        def end_headers(self):
+            self.send_header('X-KIKI-Request-ID', self.request_id)
+            super().end_headers()
 
         def reply(self, status, body=b'', content='text/html; charset=utf-8', extra=()):
             self.send_response(status)
@@ -296,21 +357,24 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
                 self.wfile.write(body)
 
         def security_headers(self):
-            self.send_header('Cache-Control', 'no-store')
+            # Only static public resources may be reused. No session or API caching.
+            self.send_header('Cache-Control', 'private, max-age=300' if getattr(self, 'static_asset', False) else 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('X-Frame-Options', 'DENY')
             # no-referrer makes native form POSTs send Origin: null in browsers.
             self.send_header('Referrer-Policy', 'same-origin')
             self.send_header('Content-Security-Policy', CSP)
 
-        def cookie(self, token, expire=False):
-            value = f'{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={0 if expire else LIFETIME}'
+        def cookie(self, token, expire=False, *, form=False):
+            name, lifetime = (FORM_COOKIE, PREAUTH) if form else (COOKIE, LIFETIME)
+            value = f'{name}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={0 if expire else lifetime}'
             return value + ('; Secure' if origin_schemes.get(self.headers.get('Host')) == 'https' else '')
 
-        def token(self):
+        def token(self, *, form=False):
             try:
                 jar = SimpleCookie(self.headers.get('Cookie', ''))
-                token = jar[COOKIE].value if COOKIE in jar else ''
+                name = FORM_COOKIE if form else COOKIE
+                token = jar[name].value if name in jar else ''
                 if re.fullmatch(r'[A-Za-z0-9_-]{43}', token) and (not oidc or oidc.session_allowed(token)):
                     return token
                 return ''
@@ -365,11 +429,11 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
                 return None
 
         def login_page(self, setup=False, error='', status=200):
-            session = store.session(self.token())
+            session = store.session(self.token(form=True))
             new_cookie = None
             if not session or session['name']:
                 token, session = store.new_session()
-                new_cookie = self.cookie(token)
+                new_cookie = self.cookie(token, form=True)
             next_path = safe_next(parse_qs(urlsplit(self.path).query).get('next', ['/'])[0])
             content = '<div class="eyebrow">KIKI 빌드 관리</div>'
             content += '<h1>관리자 계정 등록</h1><p>서버에서 일회용 설정 코드를 확인하고 첫 관리자 계정을 등록하세요.</p>' if setup else '<h1>빌드 콘솔 로그인</h1><p>패키지와 OS 빌드 상태를 확인하고 작업을 관리합니다.</p>'
@@ -408,14 +472,26 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
                 return
             path = urlsplit(self.path).path
             if oidc and path in {'/sso/login', '/sso/callback'}:
+                from ki2sso_oidc import ProviderUnavailable
                 try:
                     if path == '/sso/login':
                         destination, cookie = oidc.start()
                     else:
                         token = oidc.finish(self.path, self.headers.get('Cookie', ''), store)
-                        destination, cookie = '/', self.cookie(token)
-                except Exception:
-                    self.error(403, 'SSO 로그인에 실패했습니다. 기존 로그인 화면에서 다시 시도하세요.')
+                        state = parse_qs(urlsplit(self.path).query)['state'][0]
+                        self.reply(303, extra=[('Location', '/'), ('Set-Cookie', self.cookie(token)),
+                                               ('Set-Cookie', oidc.flow_cookie(state))])
+                        return
+                except ProviderUnavailable as exc:
+                    self.failure = 'provider_' + (str(exc) if str(exc) in {'token', 'jwks', 'discovery'} else 'unavailable')
+                    self.error(503, '인증 서버 응답이 지연되고 있습니다. 잠시 후 로그인을 다시 시작하세요.')
+                    return
+                except Exception as exc:
+                    self.failure = 'sso_' + type(exc).__name__[:50]
+                    self.reply(403, page('SSO 로그인 확인',
+                        '<h1>로그인을 다시 시작해 주세요</h1>'
+                        '<p>로그인 요청이 만료됐거나 인증을 확인할 수 없습니다.</p>'
+                        '<a href="/sso/login">SSO 로그인 다시 시작</a> · <a href="/login">로그인 화면</a>'))
                     return
                 self.redirect(destination, cookie)
                 return
@@ -425,6 +501,7 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
                 if not asset.is_file():
                     self.error(404, '로고 파일을 찾을 수 없습니다.')
                     return
+                self.static_asset = True
                 self.reply(200, asset.read_bytes(), 'image/png')
                 return
             if repository_target and (path == '/ki2' or path.startswith('/ki2/')):
@@ -538,8 +615,10 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
             if repository_target and (path == '/ki2' or path.startswith('/ki2/')):
                 self.reply(405, extra=[('Allow', 'GET, HEAD')])
                 return
-            session = store.session(self.token())
-            if not session:
+            is_login = path in {'/login', '/setup'}
+            token = self.token(form=is_login)
+            session = store.session(token)
+            if not session or (is_login and session['name']):
                 self.error(401, '세션이 만료되었습니다. 다시 로그인해 주세요.')
                 return
             parsed = self.form()
@@ -549,7 +628,12 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
             if not hmac.compare_digest(data.get('_csrf', '').encode('utf-8'), session['csrf'].encode('utf-8')):
                 self.error(403, '화면을 새로고침한 뒤 다시 시도해 주세요.')
                 return
-            if path in {'/login', '/setup'}:
+            if is_login:
+                # A form left open before SSO must not switch the active identity.
+                active = store.session(self.token())
+                if active and active['name']:
+                    self.redirect('/')
+                    return
                 peer = self.client_address[0]
                 if store.limited(peer):
                     self.error(429, '로그인 시도가 너무 많습니다. 15분 후 다시 시도해 주세요.')
@@ -570,7 +654,7 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
                                else '비밀번호가 틀렸습니다. 아이디와 비밀번호를 확인해 주세요.')
                     self.login_page(path == '/setup', message, 401)
                     return
-                store.revoke(self.token())
+                store.revoke(token)
                 try:
                     token, logged_in = store.new_session(name)
                 except AccountError as exc:
@@ -750,6 +834,9 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
 
         def proxy(self, session, body=None):
             route = urlsplit(self.path).path
+            if route == '/api/releases/summary' and not release_target:
+                self.reply(503, b'{"error":"release_worker_not_configured"}', 'application/json')
+                return
             destination = release_target if release_target and (route in {'/versions','/iso-build','/cpu-profiles','/releases','/updates','/artifacts','/api/artifacts'} or route.startswith(('/library/','/iso-build/','/api/releases','/releases/','/updates/','/api/updates'))) else target
             connection = http.client.HTTPConnection(destination.hostname, destination.port, timeout=100 if route.startswith('/assistant/') else 30)
             sent = False
@@ -828,6 +915,7 @@ def make_handler(store, upstream, origins, secure=False, release_upstream=None, 
 
 
 class AuthHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 128
     daemon_threads = True
     # Bound slow-client/KDF concurrency; the build worker keeps its own resources.
     def __init__(self, address, handler):
@@ -835,7 +923,18 @@ class AuthHTTPServer(ThreadingHTTPServer):
         super().__init__(address, handler)
 
     def process_request(self, request, address):
-        if not self.slots.acquire(blocking=False):
+        if not self.slots.acquire(timeout=1):
+            request_id = secrets.token_hex(16)
+            access_record(dict(event='http', component='auth', request_id=request_id,
+                               method='OTHER', route='/other', status=503, error='capacity',
+                               end_ms=time.time_ns()//1000000))
+            # Keep the KDF thread limit. Give brief bursts time to drain.
+            try:
+                request.settimeout(0.25)
+                request.sendall(b'HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\n'
+                                b'X-KIKI-Request-ID: ' + request_id.encode('ascii') + b'\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+            except OSError:
+                pass
             self.shutdown_request(request)
             return
         try:

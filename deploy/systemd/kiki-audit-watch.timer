@@ -1,0 +1,8 @@
+[Unit]
+Description=KIKI release security notifications
+[Timer]
+OnActiveSec=10s
+OnUnitActiveSec=60s
+AccuracySec=5s
+[Install]
+WantedBy=timers.target

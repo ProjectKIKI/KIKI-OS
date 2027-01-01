@@ -1,4 +1,6 @@
 """KIKIOS presentation for authenticated builder pages; worker markup stays intact."""
+from base64 import b64encode
+from functools import lru_cache
 from html import escape, unescape
 from html.parser import HTMLParser
 from pathlib import Path
@@ -79,14 +81,27 @@ BRAND_ASSETS = {
 def brand_asset(route):
     """Explicit allowlist; canonical repo assets or flat container build context."""
     filename = BRAND_ASSETS[route]
+    web = Path(__file__).with_name('kiki-web-' + route.rsplit('/', 1)[-1])
+    if web.is_file():
+        return web
     source = Path(__file__).resolve().parents[1] / 'assets' / 'brand' / filename
     return source if source.is_file() else Path(__file__).with_name(filename)
 
 
+@lru_cache(maxsize=2)
+def _brand_src(route):
+    # Use the packaged web variant inline, even when a separate image GET fails.
+    # Avoid embedding full-size artwork in builds without the optimized files.
+    asset = brand_asset(route)
+    if asset.is_file() and asset.stat().st_size <= 65536:
+        return 'data:image/png;base64,' + b64encode(asset.read_bytes()).decode('ascii')
+    return route
+
+
 def brand(wordmark=False):
     if wordmark:
-        return '<img class="tl-brand-wordmark" src="/build-brand/wordmark.png" alt="KIKIOS · 키키" width="2172" height="724">'
-    return '<img class="tl-symbol" src="/build-brand/icon.png" alt="" width="1254" height="1254">'
+        return '<img class="tl-brand-wordmark" src="'+_brand_src('/build-brand/wordmark.png')+'" alt="KIKIOS · 키키" width="2172" height="724">'
+    return '<img class="tl-symbol" src="'+_brand_src('/build-brand/icon.png')+'" alt="" width="42" height="42">'
 
 
 def current_nav(route):

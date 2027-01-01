@@ -1,0 +1,12 @@
+[Unit]
+Description=KIKI signed release inventory refresh
+[Service]
+# Copy the verifier and its pinned release.pub into the configured script directory.
+# Supply absolute paths for the pycdlib interpreter, verifier, inventory and ISO directory.
+EnvironmentFile=%h/.config/kiki-inventory/paths.env
+Type=oneshot
+NoNewPrivileges=yes
+UMask=0077
+Nice=10
+TimeoutStartSec=30min
+ExecStart=/usr/bin/env ${KIKI_INVENTORY_PYTHON} -B -I ${KIKI_INVENTORY_SCRIPT} ${KIKI_INVENTORY_ROOT} ${KIKI_INVENTORY_ISOS}

@@ -1,0 +1,8 @@
+[Unit]
+Description=Check KIKI stable index every five minutes
+[Timer]
+OnActiveSec=15s
+OnUnitInactiveSec=5min
+AccuracySec=10s
+[Install]
+WantedBy=timers.target

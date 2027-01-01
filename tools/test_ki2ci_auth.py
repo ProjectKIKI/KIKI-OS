@@ -268,6 +268,35 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.request('GET', '/api/jobs')[0], 200)
         self.assertNotIn('Cookie', self.hits[-1][1])
 
+    def test_delayed_login_form_does_not_replace_authenticated_session(self):
+        form_csrf = self.csrf()
+        pending = self.cookie
+        self.assertTrue(pending.startswith(auth.FORM_COOKIE + '='))
+        self.cookie = ''
+        self.login()
+        active = self.cookie
+        self.assertTrue(active.startswith(auth.COOKIE + '='))
+        self.cookie = active + '; ' + pending
+        status, headers, _ = self.request('POST', '/login',
+            {'_csrf': form_csrf, 'username': 'old-tab', 'password': 'unused'})
+        self.assertEqual(status, 303)
+        self.assertEqual(headers['Location'], '/')
+        self.assertNotIn('Set-Cookie', headers)
+        self.assertEqual(self.request('GET','/api/jobs')[0], 200)
+        self.cookie = pending
+        self.assertEqual(self.request('GET','/api/jobs')[0], 401)
+
+    def test_inline_icon_does_not_need_a_second_request(self):
+        self.login()
+        status, headers, body = self.request('GET', '/')
+        self.assertEqual(status, 200)
+        self.assertIn("img-src 'self' data:", headers['Content-Security-Policy'])
+        encoded = re.search(rb'class="tl-symbol" src="data:image/png;base64,([^"]+)"', body)
+        self.assertIsNotNone(encoded)
+        self.assertEqual(base64.b64decode(encoded[1],validate=True),
+                         Path(__file__).with_name('kiki-web-icon.png').read_bytes())
+
+
     def test_forms_receive_csrf_and_logout_control(self):
         self.login()
         status, headers, body = self.request('GET', '/')
