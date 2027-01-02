@@ -1212,10 +1212,6 @@ def execute_install_plan(
                 for member in archive:
                     if not member.name.startswith('rootfs/etc/') or not member.isfile():continue
                     path='/'+member.name[len('rootfs/'):]
-                    # The distribution identity follows the installed base-files release.
-                    # Legacy installations may not have a recorded default for this file.
-                    if package_name == 'base-files' and path == '/etc/os-release':
-                        continue
                     handle=archive.extractfile(member)
                     default=hashlib.sha256(handle.read()).hexdigest();defaults[path]=default
                     target=safe_target(args.root,path.lstrip('/'))

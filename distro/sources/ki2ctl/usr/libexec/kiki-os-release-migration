@@ -1,0 +1,53 @@
+#!/usr/bin/python3
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import tempfile
+
+
+def completed_update(state):
+    for record in state.glob("offline-completed-*"):
+        try:
+            result = json.loads((record / "result.json").read_bytes())
+            request = json.loads((record / "request.json").read_bytes())
+            if (result.get("passed") is True
+                    and result["index_sha256"] == request["index_sha256"]
+                    and any(p["file"] == "base-files-0.1.0-43.x86_64.ki2"
+                            for p in request["packages"])):
+                return True
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return False
+
+
+def migrate(target):
+    metadata = target.lstat()
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_mode & 0o022:
+        return
+    if hashlib.sha256(target.read_bytes()).hexdigest() != 'b55e06efe5391a889fe79d58330007dff8a3f01c9c42edd4039a67e0f12c73ac':
+        return
+    expected = 'NAME="KIKI OS"\nID=kiki\nPRETTY_NAME="KIKI OS 1.3.1 LTS"\nVERSION="1.3.1 LTS"\nVERSION_ID="1.3.1"\nVARIANT_ID=stable\nBUILD_ID="1.3.1"\nHOME_URL="https://www.dustbox.kr/kiki-os/"\nBUG_REPORT_URL="https://github.com/ProjectKIKI/KIKI-OS/issues"\n'.encode("utf-8")
+    if not any(p.is_file() and not p.is_symlink() and p.read_bytes() == expected
+               for p in target.parent.glob(target.name + ".ki2new-*")):
+        return
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".os-release-", delete=False) as temp:
+        name = temp.name
+        try:
+            os.fchown(temp.fileno(), metadata.st_uid, metadata.st_gid)
+            os.fchmod(temp.fileno(), stat.S_IMODE(metadata.st_mode))
+            temp.write(expected)
+            temp.flush()
+            os.fsync(temp.fileno())
+            current = target.lstat()
+            if (current.st_ino == metadata.st_ino and current.st_dev == metadata.st_dev
+                    and current.st_ctime_ns == metadata.st_ctime_ns
+                    and hashlib.sha256(target.read_bytes()).hexdigest() == 'b55e06efe5391a889fe79d58330007dff8a3f01c9c42edd4039a67e0f12c73ac'):
+                os.replace(name, target)
+        finally:
+            Path(name).unlink(missing_ok=True)
+
+
+if __name__ == "__main__" and completed_update(Path("/var/lib/ki2")):
+    migrate(Path("/etc/os-release"))

@@ -1,0 +1,9 @@
+[Unit]
+Description=Migrate stock KIKI OS release identity after offline update
+After=local-fs.target
+Before=multi-user.target
+ConditionPathExists=/etc/os-release
+ConditionPathExists=!/system-update
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/kiki-os-release-migration
